@@ -4,24 +4,32 @@
 <div id="reader"><div class="pdfViewer"><div class="page" data-page-number="1"><div class="textLayer"><span>Uma palavra depois outra linha</span></div></div></div></div>
 <pre id="result">RUNNING</pre>
 <script>
-const module={exports:{}},menus=[];
-class TestMenu {
-  constructor(){this.items=[]}
-  addItem(build){
-    const item={setTitle(s){this.title=s;return this},setIcon(){return this},setChecked(){return this},onClick(f){this.click=f;return this}};
-    build(item);this.items.push(item);
-  }
-  onHide(fn){this.closed=fn}
-  hide(){this.closed()}
-  showAtMouseEvent(){menus.push(this)}
+const module={exports:{}};
+function mockIcon(el,name){
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.dataset.icon=name;el.replaceChildren(svg);
 }
-function require(){return {Plugin:class{},Modal:class{},PluginSettingTab:class{},Menu:TestMenu,Platform:{isMobile:true}}}
+class TestModal{
+  constructor(){this.contentEl=document.createElement('dialog');this.contentEl.empty=()=>this.contentEl.replaceChildren()}
+  open(){document.body.append(this.contentEl);this.onOpen();this.contentEl.showModal()}
+  close(){this.contentEl.close();this.onClose();this.contentEl.remove()}
+}
+function require(){return {Plugin:class{},Modal:TestModal,PluginSettingTab:class{},setIcon:mockIcon,Platform:{isMobile:true}}}
 </script>
 <script src="dist/main.js"></script>
 <script>
 (async()=>{
   const wait=()=>new Promise(resolve=>setTimeout(resolve,120));
   const assert=(value,msg)=>{if(!value)throw Error(msg)};
+  function checkStrip(box){
+    const row=box.querySelector('.pdfm-tools');
+    const buttons=[...row.querySelectorAll('button')];
+    const y=buttons[0].getBoundingClientRect().top;
+    assert(buttons.every(b=>Math.abs(b.getBoundingClientRect().top-y)<1),'buttons wrapped');
+    assert(buttons.every(b=>b.getAttribute('aria-label')&&b.title),'missing label or hover tooltip');
+    assert(buttons.filter(b=>b.classList.contains('pdfm-icon')).every(b=>b.querySelector('svg')&&!b.textContent.trim()),'missing icon');
+    assert(row.clientWidth>0&&row.clientWidth<=innerWidth,'toolbar wider than viewport');
+  }
   const root=document.querySelector('#reader'),span=root.querySelector('span'),sel=document.getSelection();
   const doc={highlights:[]},calls=[],sessions=new Map();
   const requests=[];
@@ -41,7 +49,8 @@ function require(){return {Plugin:class{},Modal:class{},PluginSettingTab:class{}
   }
   pointer('pointerdown');select(3);pointer('contextmenu');pointer('pointerup');await wait();
   const first=session.palette;
-  assert(first?.parentNode===session.bar&&menus.length===0,'long press opened the wrong UI');
+  assert(first?.parentNode===session.bar,'long press opened the wrong UI');
+  checkStrip(first);
   const finger=new Touch({identifier:8,target:span,clientX:20,clientY:40});
   span.dispatchEvent(new TouchEvent('touchstart',{bubbles:true,touches:[finger],changedTouches:[finger]}));
   await new Promise(resolve=>setTimeout(resolve,1200));
@@ -62,20 +71,99 @@ function require(){return {Plugin:class{},Modal:class{},PluginSettingTab:class{}
   requests.pop().reject(Object.assign(new Error(),{retryAt:Date.now()+60000}));await wait();
   const link=first.querySelector('.pdfm-translation a'), target=new URL(link.href);
   assert(target.origin==='https://translate.google.com'&&target.searchParams.get('text')==='Uma palavra'&&target.searchParams.get('tl')==='pt','missing Google Translate fallback');
+  const button=(el,title)=>Array.from(el.querySelectorAll('button')).find(b=>b.getAttribute('aria-label')===title);
+  plugin.addSection=async(path,name,parentId=null,activate=true)=>{
+    doc.sections||=[];const id='s'+(doc.sections.length+1);
+    doc.sections.push({id,name,parentId});if(activate)doc.activeSectionId=id;return id;
+  };
+  first.querySelector('.pdfm-sections').click();
+  async function createSection(action,title){
+    button(first,action).click();sel.removeAllRanges();await wait();
+    const form=first.querySelector('form');
+    form.querySelector('input').value=title;form.requestSubmit();await wait();
+  }
+  await createSection('Nova seção','Aula');
+  await createSection('Nova subseção','Ética');
+  assert(first.querySelector('select').selectedOptions[0].text==='Aula › Ética','subseção ausente');
+  button(first,'Concluir').click();
   first.querySelector('.pdfm-swatch').click();await wait();
   assert(calls.length===1&&calls[0][1]==='Uma palavra','wrong saved range');
+  const page=root.querySelector('.page');
+  page.dataset.pageNumber='2';session.paint();
+  assert(!page.querySelector('.pdfm-mark'),'reused page shows marks from previous page');
+  page.dataset.pageNumber='1';session.paint();
+  assert(page.querySelector('.pdfm-mark'),'mark not restored on original page');
   const rect=root.querySelector('.pdfm-mark').getBoundingClientRect(),x=rect.left+2,y=rect.top+2;
   select(3);pointer('pointerdown','touch',x,y);pointer('contextmenu','touch',x,y);
   span.addEventListener('pointerup',e=>e.stopPropagation(),{once:true});
   pointer('pointerup','touch',x,y);await wait();
-  assert(menus.length===0&&session.editing,'tap on saved mark mixed menus');
-  assert(session.palette.querySelectorAll('button').length===7,'expected five edit colors, delete and translate');
+  assert(session.editing,'tap on saved mark mixed menus');
+  assert(session.palette.querySelectorAll('button').length===9,'expected colors, section, tags, delete and translate');
+  plugin.setSection=async(path,section,id)=>{assert(id==='existing','wrong saved ID');doc.highlights[0].sectionId=section};
+  button(session.palette,'Alterar seção').click();
+  const moveForm=document.querySelector('dialog form');
+  const moveDialog=moveForm.closest('dialog');
+  const pick=id=>{
+    const field=moveForm.querySelector('select');
+    field.value=id;field.dispatchEvent(new Event('change'));
+  };
+  async function submitTitle(action,title){
+    button(moveDialog,action).click();
+    const editor=moveDialog.querySelector('.pdfm-section-form');
+    editor.querySelector('input').value=title;editor.requestSubmit();await wait();
+  }
+  await submitTitle('Nova seção','Outra');
+  await submitTitle('Nova subseção','Parte');
+  assert(moveForm.querySelector('select').selectedOptions[0].text==='Outra › Parte','new subsection unavailable in move dialog');
+  assert(!doc.highlights[0].sectionId&&doc.activeSectionId==='s2','editing groups moved mark or changed default');
+  pick('s3');
+  assert(!button(moveDialog,'Subir').disabled&&button(moveDialog,'Descer').disabled,'invalid reorder controls');
+  plugin.renameSection=async(path,id,name)=>{doc.sections.find(s=>s.id===id).name=name};
+  await submitTitle('Renomear','Outro grupo');
+  assert(moveForm.querySelector('select').selectedOptions[0].text==='Outro grupo','move dialog rename failed');
+  const baseDelete=()=>button(moveDialog,'Excluir seção').click();
+  baseDelete();
+  let nested=document.querySelectorAll('dialog[open]')[1];
+  [...nested.querySelectorAll('button')].find(b=>b.textContent==='Cancelar').click();
+  assert(moveForm.querySelector('select').value==='s3'&&doc.sections.length===4,'cancel lost selection');
+  pick('s4');
+  doc.sections.push({id:'s5',name:'Segunda parte',parentId:'s3'});
+  doc.highlights.push({id:'sibling-mark',sectionId:'s5'});
+  baseDelete();nested=document.querySelectorAll('dialog[open]')[1];
+  const scope=nested.querySelector('select');
+  assert(!scope.value&&!nested.querySelector('form'),'deletion available before choosing scope');
+  function chooseScope(field,value){field.value=value;field.dispatchEvent(new Event('change'))}
+  chooseScope(scope,'s4');
+  assert(nested.querySelector('form').textContent.includes('não contém marcações'),'child incorrectly includes sibling marks');
+  chooseScope(scope,'s3');
+  const affected=nested.querySelector('form');
+  assert(affected.textContent.includes('O que fazer com a marcação?')&&nested.textContent.includes('2 subseções'),'parent scope omitted siblings');
+  assert(!affected.querySelector('option[value="s5"]')&&affected.querySelector('option[value="s2"]'),'incorrect parent move destinations');
+  plugin.deleteSection=async(path,id,signature,mode)=>{
+    assert(id==='s3'&&mode==='loose'&&JSON.parse(signature)[1].includes('sibling-mark'),'incorrect deletion scope');
+    doc.sections=doc.sections.filter(s=>s.id!==id&&s.parentId!==id);
+    doc.highlights.find(h=>h.id==='sibling-mark').sectionId=null;
+  };
+  nested.querySelector('form').requestSubmit();await wait();
+  assert(!nested.isConnected&&moveForm.querySelector('select').value===''&&doc.sections.length===2,'deletion did not refresh destinations');
+  assert(doc.highlights[1].sectionId===null,'sibling mark not handled');doc.highlights.pop();
+  pick('s2');button(moveDialog,'Salvar').click();await wait();
+  assert(doc.highlights.length===1&&doc.highlights[0].sectionId==='s2','touch move duplicated mark');
+  pointer('pointerdown','touch',x,y);pointer('pointerup','touch',x,y);await wait();
   session.palette.querySelectorAll('.pdfm-swatch')[2].click();await wait();
   assert(calls[1].join('|')==='edit|existing|azul','recolor did not target the saved id');
   assert(doc.highlights.length===1&&doc.highlights[0].color==='azul','recolor duplicated the mark');
   select(3);pointer('pointerdown','mouse',x,y);pointer('contextmenu','mouse',x,y);await wait();
-  assert(menus.length===1&&!session.palette&&menus[0].items.length===7,'desktop right click lost edit actions');
-  menus[0].items[6].click();
+  assert(session.editing&&session.palette.parentNode===document.body&&session.palette.querySelectorAll('button').length===9,'desktop right click lost edit actions');
+  checkStrip(session.palette);
+  plugin.setTags=async(path,id,input)=>{assert(id==='existing','tags gravadas na citação errada');doc.highlights[0].tags=[input]};
+  button(session.palette,'Editar tags').click();
+  const tagForm=document.querySelector('dialog form');
+  tagForm.querySelector('input').value='ética';
+  tagForm.requestSubmit();await wait();
+  assert(doc.highlights[0].tags[0]==='ética','tag não gravada');
+  pointer('pointerdown','mouse',x,y);pointer('contextmenu','mouse',x,y);await wait();
+  button(session.palette,'Traduzir para português').click();
   assert(requests[2]?.text==='Uma palavra','desktop lookup lost saved selection');
   requests[2].resolve('Resultado');await wait();
   assert(session.palette.querySelector('.pdfm-translation').textContent==='Resultado','desktop result not shown');
@@ -86,10 +174,57 @@ function require(){return {Plugin:class{},Modal:class{},PluginSettingTab:class{}
   }
   pointer('pointerdown','touch',x,y);touch('touchstart');pointer('pointercancel','touch',x,y);touch('touchend');await wait();
   assert(session.editing,'native touchend after pointercancel lost saved mark');
-  session.palette.querySelector('[aria-label="Excluir marcação"]').click();await wait();
+  assert(button(session.palette,'Excluir marcação'),'missing quick delete');
+  button(session.palette,'Alterar seção').click();
+  const deleteDialog=document.querySelector('dialog[open]');
+  const destination=deleteDialog.querySelector('select');
+  destination.value='s1';destination.dispatchEvent(new Event('change'));
+  const other={...doc.highlights[0],id:'other',sectionId:'s1'};
+  doc.highlights.push(other);
+  assert(button(deleteDialog,'Excluir seção'),'missing separate section delete');
+  button(deleteDialog,'Excluir esta marcação').click();await wait();
   assert(calls[2].join('|')==='remove|existing','delete did not target the saved id');
-  assert(!doc.highlights.length&&!root.querySelector('.pdfm-mark'),'mark still present after delete');
+  assert(!deleteDialog.isConnected&&doc.highlights.length===1&&doc.highlights[0]===other&&doc.sections.length===2,'deleted wrong quote or section');
+  doc.highlights=[];session.paint(true);
   pointer('pointerdown','touch');select(11);await wait();
+  doc.highlights=[{id:'antiga',color:'verde',parts:[{page:1,offset:0,rects:[]}],text:'duas\n linhas'}];
+  plugin.setSection=async(path,id,hid)=>{assert(hid==='antiga','alterou destino das novas citações');doc.highlights[0].sectionId=id};
+  button(session.bar,'Marcações salvas').click();
+  const modal=document.querySelector('dialog');
+  const selectQuote=modal.querySelector('.pdfm-row select');
+  assert(selectQuote.value===''&&[...selectQuote.options].some(o=>o.text==='Aula › Ética'),'destinos ausentes');
+  selectQuote.value='s1';selectQuote.dispatchEvent(new Event('change'));await wait();
+  assert(doc.highlights[0].sectionId==='s1'&&modal.querySelector('.pdfm-row p').textContent==='duas linhas','mover citação pelo painel falhou');
+  modal.close();session.hidePalette();
+  plugin.settings.automatic=false;
+  pointer('pointerdown','mouse');select(11);pointer('pointerup','mouse');await wait();
+  const desktop=session.palette;checkStrip(desktop);
+  desktop.querySelector('.pdfm-sections').dispatchEvent(new PointerEvent('pointerenter',{pointerType:'mouse'}));
+  assert(desktop.querySelector('.pdfm-section-panel select'),'hover did not open sections');
+  plugin.renameSection=async(path,id,name)=>{doc.sections.find(s=>s.id===id).name=name};
+  button(desktop,'Renomear').click();
+  desktop.querySelector('form input').value='Ética cristã';desktop.querySelector('form').requestSubmit();await wait();
+  assert(desktop.querySelector('select').selectedOptions[0].text==='Aula › Ética cristã','rename failed');
+  const layer=document.createElement('div'),bounds=desktop.getBoundingClientRect();
+  Object.assign(layer.style,{position:'fixed',zIndex:'var(--layer-tooltip, 70)',left:bounds.left+'px',top:bounds.top+'px',width:'40px',height:'20px'});
+  document.body.append(layer);
+  assert(document.elementFromPoint(bounds.left+2,bounds.top+2)===layer,'tooltip behind palette');layer.remove();
+  doc.highlights[0].sectionId='s2';
+  const erase=button(desktop,'Excluir seção');erase.click();
+  const popup=document.querySelector('dialog[open]');
+  chooseScope(popup.querySelector('select'),'s2');
+  const form=popup.querySelector('form'),choices=form.querySelectorAll('select');
+  assert(choices[0].options.length===3&&choices[0].value==='loose','missing deletion choices');
+  choices[0].value='move';choices[0].dispatchEvent(new Event('change'));
+  assert(choices[1].querySelector('option[value=s1]')&&!choices[1].querySelector('option[value=s2]'),'invalid destination list');
+  let moved=false;
+  plugin.deleteSection=async(path,id,expected,mode,target)=>{
+    assert(id==='s2'&&mode==='move'&&target==='s1','wrong deletion operation');
+    doc.sections=doc.sections.filter(s=>s.id!==id);doc.activeSectionId=target;
+    doc.highlights[0].sectionId=target;moved=true;
+  };
+  form.requestSubmit();await wait();
+  assert(moved&&!popup.isConnected&&session.sectionPanel,'dialog lost selection panel');
   session.destroy();select(3);await wait();
   assert(!document.querySelector('.pdfm-palette'),'palette recreated after unload');
   document.querySelector('#result').textContent='PASS';

@@ -6,6 +6,7 @@ const COLORS = [
   {id:'rosa', label:'Rosa', hex:'#f18bb4'},
   {id:'roxo', label:'Roxo', hex:'#b69aee'}
 ];
+const colorFor = id => COLORS.find(color=>color.id===id)||COLORS[0];
 const escapeMD = text => String(text).replace(/([\\`*_{}\[\]<>])/g,'\\$1');
 const pdfLink = (path,page,label) => `[${escapeMD(label)}](<${encodeURI(path).replace(/#/g,'%23').replace(/\?/g,'%3F')}${page ? '#page='+page : ''}>)`;
 function notePath(pdfPath) { return pdfPath.replace(/\.pdf$/i, '')+' — Marcações.md'; }
@@ -25,15 +26,62 @@ function sameSelection(a,b) {
     return JSON.stringify(part.rects)===JSON.stringify(other.rects);
   });
 }
+// Keep the captured text and page anchors intact; reflow only the reading copy.
+function readingText(text) {
+  return text.replace(/\r\n?/g,'\n').trim().split(/\n(?:[^\S\n]*\n)+/u)
+    .map(paragraph=>paragraph.trim()
+      .replace(/\u00ad[^\S\n]*\n[^\S\n]*/gu,'')
+      .replace(/(\p{L}[-\u2010])[^\S\n]*\n[^\S\n]*(?=\p{Ll})/gu,'$1')
+      .replace(/[^\S\n]*\n[^\S\n]*/gu,' '))
+    .join('\n\n');
+}
+// Existing section records have no parentId and are top-level sections.
+function sectionOutline(sections=[]) {
+  const outline=[];
+  for(const root of sections.filter(s=>!s.parentId)){
+    outline.push({section:root,depth:1,label:root.name});
+    for(const child of sections.filter(s=>s.parentId===root.id)){
+      outline.push({section:child,depth:2,label:root.name+' › '+child.name});
+    }
+  }
+  return outline;
+}
+function parseTags(input) {
+  const tags=new Map();
+  for(const token of input.normalize('NFC').split(/[\s,;]+/u).filter(Boolean)){
+    const tag=token.replace(/^#/,'');
+    if(!/^[\p{L}\p{M}\p{N}_-]+(?:\/[\p{L}\p{M}\p{N}_-]+)*$/u.test(tag)||/^\p{N}+$/u.test(tag))
+      throw Error('Tag inválida: '+token+'. Use letras, números, hífen, sublinhado ou barra.');
+    const key=tag.toLocaleLowerCase('pt-BR');
+    if(!tags.has(key))tags.set(key,tag);
+  }
+  return [...tags.values()];
+}
+function groupHighlights(doc){
+  const loose={label:'Sem seção',marks:[]};
+  const groups=new Map(sectionOutline(doc?.sections).map(entry=>[entry.section.id,{...entry,marks:[]}]));
+  for(const mark of [...(doc?.highlights||[])].sort(compareHighlights)){
+    (groups.get(mark.sectionId)||loose).marks.push(mark);
+  }
+  return [loose,...groups.values()];
+}
 function renderBlock(doc) {
   const rows=[`<!-- pdf-marcacoes:${doc.id}:start -->`, '## Trechos marcados', '', 'PDF: '+pdfLink(doc.pdfPath,null,doc.pdfPath.split('/').pop()),''];
-  for(const h of [...doc.highlights].sort(compareHighlights)) {
-    const color=COLORS.find(c=>c.id===h.color)||COLORS[0];
+  function appendHighlight(h){
+    const color=colorFor(h.color);
     const pages=[...new Set(h.parts.map(p=>p.page))];
     rows.push(`> [!pdf-${color.id}] ${color.label} · ${pages.map(p=>pdfLink(doc.pdfPath,p,'p. '+p)).join(' · ')}`,
-      ...escapeMD(h.text).split('\n').map(line=>'> '+line),`>`, `> Marcado em ${new Date(h.created).toLocaleString('pt-BR')}`,``, `^pdf-${h.id}`, '');
+      ...escapeMD(readingText(h.text)).split('\n').map(line=>line?'> '+line:'>'),`>`, `> Marcado em ${new Date(h.created).toLocaleString('pt-BR')}`);
+    if(h.tags?.length)rows.push('> '+h.tags.map(tag=>'#'+tag).join(' '));
+    rows.push('', '^pdf-'+h.id, '');
   }
-  if(!doc.highlights.length)rows.push('Nenhuma marcação ativa.','');
+  const groups=groupHighlights(doc);
+  for(const {section,depth,marks} of groups){
+    if(section)rows.push('#'.repeat(depth)+' '+escapeMD(section.name).replace(/#/g,'\\#'),'');
+    else if(marks.length&&groups.length>1)rows.push('# Sem seção','');
+    marks.forEach(appendHighlight);
+  }
+  if(!doc.highlights.length&&groups.length===1)rows.push('Nenhuma marcação ativa.','');
   rows.push(`<!-- pdf-marcacoes:${doc.id}:end -->`);
   return rows.join('\n');
 }
@@ -58,4 +106,4 @@ function newNote(doc) {
   const title=doc.pdfPath.split('/').pop().replace(/\.pdf$/i,'');
   return `---\ntags:\n  - tipo/marcacoes-pdf\npdf_marcacoes_id: ${doc.id}\n---\n\n# ${escapeMD(title)} — Marcações\n\n## Minhas anotações\n\nEscreva seus comentários aqui. Os trechos abaixo são atualizados pelo leitor.\n\n${renderBlock(doc)}\n`;
 }
-module.exports={COLORS,escapeMD,pdfLink,notePath,rotateRect,sameSelection,compareHighlights,renderBlock,updateNote,newNote};
+module.exports={COLORS,colorFor,escapeMD,pdfLink,notePath,rotateRect,sameSelection,compareHighlights,readingText,sectionOutline,parseTags,groupHighlights,renderBlock,updateNote,newNote};
