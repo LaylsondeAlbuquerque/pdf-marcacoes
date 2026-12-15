@@ -1,5 +1,45 @@
 const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 const core=require('./core');
+const pdfTags=require('./pdf-tags');
+const ink=require('./ink');
+test('salvamento da escrita preserva alterações recebidas do Sync entre dois traços',async()=>{
+ const {p,texts}=setup();
+ const store=new ink.InkStore(p),pdf='Aula.pdf';
+ const stroke=id=>({id,width:30,aspect:1.4,color:'#222222',time:Number(id),points:[21,22,10]});
+ const save=id=>store.save(pdf,{page:1,add:[stroke(id)],remove:[]});
+ await save('1');await save('2');
+ const [path]=store.records(pdf,1)[0];
+ const remote=JSON.parse(texts.get(path));
+ remote.strokes.push(stroke('3'));
+ texts.set(path,JSON.stringify(remote));
+ await save('4');
+ assert.deepEqual(JSON.parse(texts.get(path)).strokes.map(s=>s.id),['1','2','3','4']);
+});
+test('escrita acompanha a página, reabertura e mudança de pasta sem criar fichamento',async()=>{
+ const {p,create,texts}=setup();
+ const path='Livros/Anotações.pdf';
+ await create(path,'PDF original');
+ const first={id:'a',width:28,aspect:1.4,color:'#000000',time:10,points:[0,5000,7,10000,5000,14]};
+ const second={...first,id:'b',time:11};
+ const store=new ink.InkStore(p);
+ await store.save(path,{page:2,add:[first],remove:[]});
+ await store.save(path,{page:2,add:[second],remove:[]});
+ await store.save(path,{page:2,add:[],remove:[first]});
+ await store.save(path,{page:2,add:[first],remove:[]});
+ assert.deepEqual(store.strokes(path,2),[first,second]);
+ assert.equal(store.strokes(path,1).length,0);
+ await store.rename('Livros','Acervo');
+ const restored=new ink.InkStore(p);
+ await restored.load();
+ assert.deepEqual(restored.strokes('Acervo/Anotações.pdf',2),[first,second]);
+ assert.equal(restored.strokes(path,2).length,0);
+ assert.equal(texts.get(path),'PDF original');
+ assert.equal([...texts.keys()].some(name=>name.endsWith('.md')),false);
+ assert.ok(ink.hitStroke(first,50,50,{width:100,height:100},0));
+ assert.ok(ink.hitStroke(first,50,12,{width:100,height:100},90));
+ assert.ok(!ink.hitStroke(first,50,12,{width:100,height:100},0));
+});
+const {PDFDocument,PDFName,PDFNumber}=require('./vendor/pdf-lib.min.js');
 test('mesmo trecho após zoom usa página e posição, distinguindo ocorrências repetidas',()=>{
   const make=(text,page,offset,w)=>({text,parts:[{page,offset,rects:[{x:.2,y:.3,w,h:.04}]}]});
   const saved=make('Outra palavra',1,12,.4);
@@ -47,11 +87,67 @@ test('cria seções antes de marcar, relembra o destino e move citações sem du
  assert.ok(!md.includes('# Sem seção'));assert.ok(md.indexOf('# Exemplos')<md.indexOf('> primeira linha'));
  assert.equal(md.split('^pdf-'+original.id).length,2);assert.ok(md.endsWith('Comentário pessoal'));
 });
+test('ordem manual no fichamento persiste, recebe novos trechos no fim e pode ser restaurada',async()=>{
+ const {p,create,texts}=setup(),path=doc.pdfPath;
+ await create(path,'pdf original');
+ const add=async page=>{
+   await p.record(path,{text:'trecho '+page,parts:[{...doc.highlights[0].parts[0],page}]},'verde');
+   return p.find(path).highlights.at(-1).id;
+ };
+ const later=await add(15),early=await add(8);
+ const note=p.find(path).notePath;
+ const pages=()=>Array.from(texts.get(note).matchAll(/^> trecho (\d+)$/gm),m=>Number(m[1]));
+ assert.deepEqual(pages(),[8,15]);
+ texts.set(note,texts.get(note)+'\nAnotação pessoal');
+ await p.moveHighlight(path,later,null,early,false);
+ await p.recolor(path,later,'azul');
+ const extra=await add(1);
+ p.docs.clear();await p.loadRecords();
+ await p.syncNote(p.find(path));
+ assert.deepEqual(pages(),[15,8,1]);
+ assert.equal(p.find(path).highlights.find(h=>h.id===later).color,'azul');
+ assert.ok(texts.get(note).endsWith('Anotação pessoal'));
+ await p.remove(path,early);
+ await p.restoreReadingOrder(path,null);
+ assert.deepEqual(pages(),[1,15]);
+ assert.ok(p.find(path).highlights.every(h=>!Object.hasOwn(h,'manualOrder')));
+ assert.ok(texts.get(note).includes('^pdf-'+extra));
+ assert.equal(texts.get(path),'pdf original');
+});
+test('arrastar respeita o grupo de destino, o seletor e mudanças em outro dispositivo',async()=>{
+ const {p,create,texts}=setup(),path=doc.pdfPath;
+ await create(path,'pdf');
+ const parent=await p.addSection(path,'Estudos');
+ const sub=await p.addSection(path,'Linguística',parent);
+ const add=async page=>{
+   await p.record(path,{text:'trecho '+page,parts:[{...doc.highlights[0].parts[0],page}]},'verde');
+   return p.find(path).highlights.at(-1).id;
+ };
+ const a=await add(12),b=await add(13);
+ await p.setSection(path,parent);
+ const c=await add(4),d=await add(1);
+ const order=()=>core.groupHighlights(p.find(path)).map(g=>g.marks.map(h=>h.id));
+ await p.moveHighlight(path,c,sub,b,true);
+ assert.deepEqual(order(),[[],[d],[a,b,c]]);
+ await p.setSection(path,sub,d);
+ assert.deepEqual(order(),[[],[],[a,b,c,d]]);
+ await p.setSection(path,parent,a);
+ assert.ok(!Object.hasOwn(p.find(path).highlights.find(h=>h.id===a),'manualOrder'));
+ await p.moveHighlight(path,d,null,null,false);
+ assert.deepEqual(order(),[[d],[a],[b,c]]);
+ assert.equal(p.find(path).activeSectionId,parent);
+ const before=JSON.stringify([...texts]);
+ await assert.rejects(p.moveHighlight(path,b,sub,d,true),/destino/);
+ await assert.rejects(p.moveHighlight(path,b,'desconhecida',null,false),/destino/);
+ await assert.rejects(p.moveHighlight(path,'removida',sub,null,false),/destino/);
+ await p.moveHighlight(path,b,sub,c,false);
+ assert.equal(JSON.stringify([...texts]),before);
+});
 function setup(requestUrl){
  class TFile{constructor(path){this.path=path;this.name=path.split('/').pop();this.extension=path.split('.').pop();}}
  const files=new Map(),texts=new Map();const api={Plugin:class{},Notice:class{},Modal:class{},PluginSettingTab:class{},Setting:class{},TFile,normalizePath:x=>x};
  api.requestUrl=requestUrl;
- const ctx={module:{exports:{}},require:id=>id==='obsidian'?api:core,console,crypto:require('node:crypto').webcrypto,setTimeout,clearTimeout,URLSearchParams};
+ const ctx={module:{exports:{}},require:id=>id==='obsidian'?api:id==='./pdf-tags'?pdfTags:id==='./ink'?ink:core,console,crypto:require('node:crypto').webcrypto,setTimeout,clearTimeout,URLSearchParams};
  vm.runInNewContext(fs.readFileSync(__dirname+'/main.js','utf8'),ctx);
  const p=new ctx.module.exports();p.docs=new Map();p.sessions=new Map();p.writing=new Set();p.chain=Promise.resolve();
  const create=async(path,text)=>{if(files.has(path))throw Error('exists');const f=new TFile(path);files.set(path,f);texts.set(path,text);return f;};
@@ -176,11 +272,187 @@ test('inicialização aguarda a lista de arquivos do cofre ficar pronta',async()
  // The VM uses its own globals; supply the same timer interface there.
  const source=fs.readFileSync(__dirname+'/main.js','utf8');
  const api={Plugin:class{},Notice:class{},Modal:class{},PluginSettingTab:class{},Setting:class{},TFile:stored.constructor,normalizePath:x=>x};
- const ctx={module:{exports:{}},require:id=>id==='obsidian'?api:core,window:{setInterval:()=>0},console};vm.runInNewContext(source,ctx);
+ const ctx={module:{exports:{}},require:id=>id==='obsidian'?api:id==='./pdf-tags'?pdfTags:id==='./ink'?ink:core,window:{setInterval:()=>0},console};vm.runInNewContext(source,ctx);
  const cold=new ctx.module.exports();Object.assign(cold,{app:p.app,loadData:p.loadData,addSettingTab:p.addSettingTab,addCommand:p.addCommand,registerEvent:p.registerEvent,registerInterval:p.registerInterval});
  await cold.onload();assert.equal(cold.docs.size,0);assert.equal(cold.recordsReady,false);
  p.app.vault.getFiles=getFiles;ready();await cold.chain;
  assert.equal(cold.docs.size,1);assert.equal(cold.recordsReady,true);
+});
+test('tags do PDF preservam páginas e palavras-chave anteriores',async()=>{
+ for(const useObjectStreams of [true,false]){
+  const pdf=await PDFDocument.create();
+  pdf.addPage([510,720]);pdf.addPage([590,841]);pdf.setTitle('Título original');
+  pdf.setKeywords(['história; #ética']);
+  const original=await pdf.save({useObjectStreams});
+  const updated=await pdfTags.writePdfTags(original,['assunto/crítica-textual','ética']);
+  assert.deepEqual(updated.subarray(0,original.length),original);
+  assert.deepEqual(await pdfTags.readPdfTags(updated),['assunto/crítica-textual','ética']);
+  assert.equal(await pdfTags.writePdfTags(updated,['assunto/crítica-textual','ética']),null);
+  const removed=await pdfTags.writePdfTags(updated,[]);
+  const reopened=await PDFDocument.load(removed,{updateMetadata:false});
+  assert.deepEqual(await pdfTags.readPdfTags(removed),[]);
+  assert.equal(reopened.getTitle(),'Título original');
+  assert.equal(reopened.getKeywords(),'história; #ética');
+  assert.deepEqual(reopened.getPages().map(page=>page.getSize()),[{width:510,height:720},{width:590,height:841}]);
+ }
+});
+test('tags transferidas do índice sobrevivem à edição e à exclusão das marcações',async()=>{
+ const pdf=await PDFDocument.create();
+ pdf.addPage();
+ const original=await pdf.save();
+ const first=await pdfTags.writePdfTags(original,['legada','duplicada']);
+ const imported=await pdfTags.writePdfTags(first,{indexTags:['importada','duplicada']});
+ const edited=await pdfTags.writePdfTags(imported,['nova']);
+ assert.deepEqual(await pdfTags.readPdfTags(edited),['duplicada','importada','nova']);
+ const removed=await pdfTags.writePdfTags(edited,[]);
+ assert.deepEqual(await pdfTags.readPdfTags(removed),['duplicada','importada']);
+});
+test('tags do arquivo funcionam em PDF sem texto e sem criar fichamento',async()=>{
+ const {p,create,texts,files}=setup();
+ const vault=p.app.vault,filename='Sistema/Marcações de PDF/Tags dos PDFs.json';
+ const pdf=await PDFDocument.create();pdf.addPage();
+ let bytes=await pdf.save();
+ const file=await create('Digitalização.pdf','PDF');
+ file.stat={mtime:1,size:bytes.length};
+ vault.adapter={stat:async()=>file.stat};
+ vault.readBinary=async()=>bytes;
+ vault.modifyBinary=async(f,b)=>{
+  assert.equal(file,f);
+  bytes=new Uint8Array(b);
+  file.stat={mtime:file.stat.mtime+1,size:bytes.length};
+ };
+ const catalog=p.pdfTags=new pdfTags.PdfTagCatalog(vault);
+ assert.deepEqual(await catalog.editorState(file),{tags:[],known:[],external:false});
+ assert.equal(texts.size,1);
+ const edits=['hebraico','grego/sintaxe'].map(to=>({from:null,to}));
+ assert.equal(await p.editPdfTags(file.path,edits,file),'pdf');
+ const tags=['grego/sintaxe','hebraico'];
+ assert.deepEqual(await pdfTags.readPdfTags(bytes),tags);
+ assert.ok(files.has('Sistema/Marcações de PDF'));
+ assert.deepEqual(JSON.parse(texts.get(filename)).pdfs[file.path],tags);
+ assert.deepEqual(await catalog.editorState(file),{tags,known:tags,external:false});
+ await catalog.write(file,['teologia']);
+ assert.deepEqual(await pdfTags.readPdfTags(bytes),[...tags,'teologia']);
+ await catalog.write(file,[]);
+ assert.deepEqual(await pdfTags.readPdfTags(bytes),tags);
+ await p.editPdfTags(file.path,tags.map(from=>({from,to:null})),file);
+ assert.deepEqual(await pdfTags.readPdfTags(bytes),[]);
+ assert.deepEqual(JSON.parse(texts.get(filename)).pdfs,{});
+ assert.equal(p.docs.size,0);
+ assert.deepEqual([...texts.keys()],[file.path,filename]);
+});
+test('renomear uma pasta mantém as tags externas de PDFs protegidos vinculadas aos arquivos',async()=>{
+ const {p,create,texts}=setup();
+ const filename='Sistema/Marcações de PDF/Tags dos PDFs.json';
+ await create(filename,JSON.stringify({schema:1,pdfs:{'Pasta/livro.pdf':['leitura']},references:{'Pasta/léxico.pdf':['grego']}}));
+ const catalog=new pdfTags.PdfTagCatalog(p.app.vault);
+ await catalog.move('Pasta','Biblioteca');
+ assert.deepEqual(JSON.parse(texts.get(filename)),{
+  schema:1,pdfs:{'Biblioteca/livro.pdf':['leitura']},references:{'Biblioteca/léxico.pdf':['grego']}
+ });
+ await catalog.move('Biblioteca/léxico.pdf',null);
+ assert.deepEqual(JSON.parse(texts.get(filename)).references,{});
+});
+test('editar tags de um PDF protegido altera só o catálogo',async()=>{
+ const {p,create,texts}=setup();
+ const file=await create(doc.pdfPath,'PDF protegido');
+ const path='Sistema/Marcações de PDF/Tags dos PDFs.json';
+ await create(path,JSON.stringify({schema:1,pdfs:{},references:{[file.path]:['grego','grego/léxicos']}}));
+ const catalog=new pdfTags.PdfTagCatalog(p.app.vault);
+ file.stat={mtime:1,size:10};
+ const tags=['grego','grego/léxicos'];
+ assert.deepEqual(await catalog.editorState(file),{tags,external:true,known:tags});
+ assert.equal(await catalog.edit(file,[{from:'grego',to:'bíblia/grego'},{from:'grego/léxicos',to:null}]),'catalog');
+ assert.deepEqual(JSON.parse(texts.get(path)).references[file.path],['bíblia/grego']);
+ assert.equal(await catalog.edit(file,[{from:'bíblia/grego',to:null}]),'catalog');
+ assert.deepEqual(JSON.parse(texts.get(path)).references[file.path],[]);
+ assert.deepEqual(await catalog.editorState(file),{tags:[],external:true,known:[]});
+ assert.equal(texts.get(file.path),'PDF protegido');
+});
+test('edição em lote mantém as falhas isoladas e agrupa as gravações do catálogo',async()=>{
+ const {p,create,texts}=setup();
+ const vault=p.app.vault;
+ const filename='Sistema/Marcações de PDF/Tags dos PDFs.json';
+ const pdf=await PDFDocument.create();pdf.addPage();
+ const initial=await pdfTags.writePdfTags(await pdf.save(),{indexTags:['grego']});
+ const files=new Map();
+ const bytes=new Map();
+ const protectedPath='Prot.pdf';
+ const stalePath='Sem tag.pdf';
+ const missingPath='Ausente.pdf';
+ for(const path of ['Um.pdf','Dois.pdf','Três.pdf',stalePath,protectedPath]){
+  const file=await create(path,'PDF');
+  file.stat={mtime:1,size:initial.length};
+  files.set(path,file);
+  bytes.set(path,path===stalePath?await pdf.save():initial);
+ }
+ await create(filename,JSON.stringify({schema:1,pdfs:{},references:{[protectedPath]:['grego']}}));
+ vault.adapter={stat:async path=>files.get(path)?.stat};
+ let reads=0,peak=0,commits=0;
+ vault.readBinary=async file=>{
+  assert.notEqual(file.path,protectedPath);
+  peak=Math.max(peak,++reads);
+  await new Promise(resolve=>setTimeout(resolve,4));
+  reads--;
+  return Uint8Array.from(bytes.get(file.path));
+ };
+ vault.modifyBinary=async(file,data)=>{bytes.set(file.path,new Uint8Array(data));file.stat={mtime:2,size:data.byteLength};};
+ const process=vault.process;
+ vault.process=async(...args)=>{commits++;return process(...args);};
+ const progress=[];
+ const edits=[{from:'grego',to:'linguas/grego'}];
+ const jobs=[...files.keys(),missingPath].map(path=>({path,file:files.get(path),edits}));
+ const results=await new pdfTags.PdfTagCatalog(vault).editBatch(jobs,done=>progress.push(done));
+ assert.equal(commits,1);
+ assert.equal(peak,3);
+ assert.equal(progress.at(-1),jobs.length);
+ assert.equal(results.filter(row=>row.error).length,2);
+ assert.equal(results.find(row=>row.path===protectedPath).storage,'catalog');
+ assert.deepEqual(await pdfTags.readPdfTags(bytes.get('Um.pdf')),['linguas/grego']);
+ assert.deepEqual(JSON.parse(texts.get(filename)).references[protectedPath],['linguas/grego']);
+});
+test('PDF com indicação de assinatura é recusado antes de atualizar metadados',async()=>{
+ const pdf=await PDFDocument.create();
+ pdf.addPage();
+ pdf.context.register(pdf.context.obj({Type:PDFName.of('Sig'),ByteRange:[PDFNumber.of(0),PDFNumber.of(100)]}));
+ const source=await pdf.save({useObjectStreams:false});
+ await assert.rejects(pdfTags.writePdfTags(source,['assunto/assinatura']),/assinatura digital/);
+});
+test('editar ou remover uma marcação sincroniza as tags restantes com o PDF e o catálogo',async()=>{
+ const {p,create,texts,files}=setup();
+ const pdf=await PDFDocument.create();pdf.addPage();pdf.addPage();
+ let bytes=await pdf.save();
+ const path=doc.pdfPath;
+ const file=await create(path,'PDF');
+ file.stat={mtime:1,size:bytes.byteLength};
+ const vault=p.app.vault;
+ vault.adapter={stat:async()=>({...file.stat})};
+ vault.readBinary=async()=>bytes;
+ vault.modifyBinary=async(f,next)=>{assert.equal(f,file);bytes=new Uint8Array(next);file.stat={mtime:file.stat.mtime+1,size:bytes.length};};
+ p.pdfTags=new pdfTags.PdfTagCatalog(vault);
+ const part=doc.highlights[0].parts;
+ await p.record(path,{text:'um',parts:part},'azul');
+ await p.record(path,{text:'dois',parts:part},'verde');
+ const [one,two]=p.find(path).highlights;
+ await p.setTags(path,one.id,'#assunto/sintaxe arte');
+ await p.setTags(path,two.id,'arte');
+ assert.deepEqual(await pdfTags.readPdfTags(bytes),['arte','assunto/sintaxe']);
+ assert.match(texts.get(p.find(path).notePath),/#assunto\/sintaxe/);
+ assert.equal(await p.editPdfTags(path,[{from:'assunto/sintaxe',to:'grego/sintaxe'}]),'pdf');
+ assert.deepEqual(await pdfTags.readPdfTags(bytes),['arte','grego/sintaxe']);
+ assert.match(texts.get(p.find(path).notePath),/#assunto\/sintaxe/);
+ await p.setTags(path,two.id,'arte assunto/sintaxe');
+ assert.deepEqual(await pdfTags.readPdfTags(bytes),['arte','assunto/sintaxe','grego/sintaxe']);
+ await p.setTags(path,two.id,'arte');
+ await p.editPdfTags(path,[{from:'grego/sintaxe',to:null}]);
+ await p.remove(path,one.id);
+ assert.deepEqual(await pdfTags.readPdfTags(bytes),['arte']);
+ const catalogPath='Sistema/Marcações de PDF/Tags dos PDFs.json';
+ assert.deepEqual(JSON.parse(texts.get(catalogPath)).pdfs[path],['arte']);
+ await p.setTags(path,two.id,'');
+ assert.deepEqual(await pdfTags.readPdfTags(bytes),[]);
+ assert.ok(!JSON.parse(texts.get(catalogPath)).pdfs[path]);
+ assert.ok(files.has(path));
 });
 test('seções antigas, subseções, ordem e tags sobrevivem à reabertura', async()=>{
  const {p,create,texts}=setup(),path=doc.pdfPath;

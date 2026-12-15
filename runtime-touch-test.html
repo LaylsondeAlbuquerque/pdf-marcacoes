@@ -14,7 +14,7 @@ class TestModal{
   open(){document.body.append(this.contentEl);this.onOpen();this.contentEl.showModal()}
   close(){this.contentEl.close();this.onClose();this.contentEl.remove()}
 }
-function require(){return {Plugin:class{},Modal:TestModal,PluginSettingTab:class{},setIcon:mockIcon,Platform:{isMobile:true}}}
+function require(){return {Plugin:class{},Notice:class{},Modal:TestModal,PluginSettingTab:class{},setIcon:mockIcon,getAllTags:cache=>cache.tags,Platform:{isMobile:true}}}
 </script>
 <script src="dist/main.js"></script>
 <script>
@@ -38,6 +38,11 @@ function require(){return {Plugin:class{},Modal:TestModal,PluginSettingTab:class
     record:async(path,range,color)=>{calls.push(['create',range.text,color]);doc.highlights.push({...range,color,id:'existing'});session.paint(true)},
     recolor:(path,id,c)=>{calls.push(['edit',id,c]);doc.highlights.find(h=>h.id===id).color=c;session.paint(true)},
     remove:(path,id)=>{calls.push(['remove',id]);doc.highlights=doc.highlights.filter(h=>h.id!==id);session.paint(true)}};
+  let strokes=[];
+  plugin.inkStore={
+    strokes:(path,page)=>page===1?strokes:[],
+    save:async(path,edit)=>{strokes=strokes.filter(s=>!edit.remove.includes(s)).concat(edit.add);}
+  };
   const session=new module.exports.PDFSession(plugin,{view:{contentEl:root,file:{path:'Teste.pdf'}}});
   sessions.set(1,session);
   function select(end){
@@ -156,12 +161,40 @@ function require(){return {Plugin:class{},Modal:TestModal,PluginSettingTab:class
   select(3);pointer('pointerdown','mouse',x,y);pointer('contextmenu','mouse',x,y);await wait();
   assert(session.editing&&session.palette.parentNode===document.body&&session.palette.querySelectorAll('button').length===9,'desktop right click lost edit actions');
   checkStrip(session.palette);
-  plugin.setTags=async(path,id,input)=>{assert(id==='existing','tags gravadas na citação errada');doc.highlights[0].tags=[input]};
+  plugin.app={
+    vault:{getMarkdownFiles:()=>['notas','sem cache']},
+    metadataCache:{getFileCache:file=>file==='notas'?{tags:['#assunto/ética','#Romanos','#romanos']}:null}
+  };
+  plugin.docs=new Map([['outro PDF',{highlights:[{tags:['história']}]}],['atual',doc]]);
+  plugin.knownTags=module.exports.prototype.knownTags;
+  plugin.setTags=async(path,id,input)=>{
+    assert(id==='existing','tags gravadas na citação errada');
+    doc.highlights[0].tags=input.split(' ').filter(Boolean);
+  };
+  doc.highlights[0].tags=['original','descartar'];
   button(session.palette,'Editar tags').click();
   const tagForm=document.querySelector('dialog form');
-  tagForm.querySelector('input').value='ética';
+  const input=tagForm.querySelector('input');
+  const typeTag=value=>{input.value=value;input.dispatchEvent(new Event('input'))};
+  const key=key=>input.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+  const options=()=>[...tagForm.querySelectorAll('[role=option]')];
+  typeTag('etica');
+  assert(options().some(el=>el.textContent==='#assunto/ética'),'tag do cofre ausente sem acento');
+  key('ArrowDown');key('Enter');
+  assert(button(tagForm,'Remover #assunto/ética'),'teclado não adicionou sugestão');
+  typeTag('rom');
+  assert(options().length===1&&options()[0].textContent==='#Romanos','variantes de caixa nas sugestões');
+  options()[0].click();
+  typeTag('his');
+  assert(options()[0]?.textContent==='#história','tag de outro PDF ausente');
+  options()[0].click();
+  button(tagForm,'Remover #descartar').click();
+  typeTag('inválida?');
+  tagForm.requestSubmit();
+  assert(tagForm.isConnected&&input.getAttribute('aria-invalid')==='true','tag inválida fechou o modal');
+  typeTag('#nova, #outra #ROMANOS');
   tagForm.requestSubmit();await wait();
-  assert(doc.highlights[0].tags[0]==='ética','tag não gravada');
+  assert(doc.highlights[0].tags.join('|')==='original|assunto/ética|Romanos|história|nova|outra','tags múltiplas não gravadas corretamente');
   pointer('pointerdown','mouse',x,y);pointer('contextmenu','mouse',x,y);await wait();
   button(session.palette,'Traduzir para português').click();
   assert(requests[2]?.text==='Uma palavra','desktop lookup lost saved selection');
@@ -186,6 +219,36 @@ function require(){return {Plugin:class{},Modal:TestModal,PluginSettingTab:class
   assert(calls[2].join('|')==='remove|existing','delete did not target the saved id');
   assert(!deleteDialog.isConnected&&doc.highlights.length===1&&doc.highlights[0]===other&&doc.sections.length===2,'deleted wrong quote or section');
   doc.highlights=[];session.paint(true);
+  {
+    const pdf={path:'Teste.pdf',extension:'pdf'},writes=[];
+    plugin.app.vault.getAbstractFileByPath=path=>path===pdf.path?pdf:null;
+    plugin.pdfTags={editorState:async()=>({tags:['descartar','citação'],known:['somente/pdf'],external:false})};
+    plugin.editPdfTags=async(path,edits,file)=>{
+      assert(file===pdf&&path===pdf.path,'arquivo errado');
+      writes.push(edits);return 'pdf';
+    };
+    const openFileTags=async()=>{
+      button(session.bar,'Tags do PDF').click();await wait();
+      const form=document.querySelector('dialog[open] form');
+      assert(form&&button(form,'Remover #citação'),'faltaram as tags atuais do PDF');
+      return form;
+    };
+    const editor=await openFileTags();
+    button(editor,'Remover #descartar').click();
+    const field=editor.querySelector('input');
+    field.value='somente';field.dispatchEvent(new Event('input'));
+    editor.querySelector('[role=option]').click();
+    field.value='#nova, outra #Nova';
+    editor.requestSubmit();await wait();
+    const changes=[{from:'descartar',to:null},{from:null,to:'somente/pdf'},{from:null,to:'nova'},{from:null,to:'outra'}];
+    assert(!editor.isConnected&&JSON.stringify(writes)===JSON.stringify([changes]),'diferença de tags incorreta');
+    const unchanged=await openFileTags();
+    unchanged.requestSubmit();await wait();
+    const cancelled=await openFileTags();
+    cancelled.querySelector('input').value='#descartada';
+    cancelled.querySelector('.pdfm-dialog-actions button').click();
+    assert(!cancelled.isConnected&&writes.length===1&&!doc.highlights.length&&calls.length===3,'salvamento indevido ao cancelar ou marcar o arquivo');
+  }
   pointer('pointerdown','touch');select(11);await wait();
   doc.highlights=[{id:'antiga',color:'verde',parts:[{page:1,offset:0,rects:[]}],text:'duas\n linhas'}];
   plugin.setSection=async(path,id,hid)=>{assert(hid==='antiga','alterou destino das novas citações');doc.highlights[0].sectionId=id};
@@ -225,7 +288,110 @@ function require(){return {Plugin:class{},Modal:TestModal,PluginSettingTab:class
   };
   form.requestSubmit();await wait();
   assert(moved&&!popup.isConnected&&session.sectionPanel,'dialog lost selection panel');
+  const inkButton=label=>button(session.bar,label).click();
+  inkButton('Escrever à mão');
+  const mode=location.hash.slice(1);
+  inkButton('Cor e espessura');
+  const [light,eink]=document.querySelectorAll('.pdfm-ink-mode input');
+  if(mode==='eink')eink.click();
+  else if(mode==='light'&&!light.checked)light.click();
+  assert(session.ink.light===!!mode&&session.ink.eink===(mode==='eink'),'ink mode');
+  const anticipation=document.querySelector('.pdfm-ink-mode select');
+  assert(anticipation.disabled===!mode&&anticipation.value==='1','prediction default');
+  inkButton('Cor e espessura');
+  const overlay=page.querySelector('.pdfm-layer');
+  const draw=(type,pointerType,x,y,pressure=0.5,id=1)=>{
+    const b=page.getBoundingClientRect();
+    overlay.dispatchEvent(new PointerEvent(type,{pointerId:id,pointerType,isPrimary:true,
+      button:0,buttons:1,pressure,clientX:b.left+b.width*x,clientY:b.top+b.height*y,bubbles:true,cancelable:true}));
+  };
+  if(mode){
+    const check=(level,advance)=>{
+      anticipation.value=String(level);
+      anticipation.dispatchEvent(new Event('change'));
+      draw('pointerdown','pen',0.1,0.1);
+      const g=session.ink.gesture,base=g.tip?.time||0,x=g.bounds.left+g.bounds.width*.1,y=g.bounds.top+g.bounds.height*.1;
+      const send=(type,dx,dy,ms,extra=[])=>{
+        const ev=new PointerEvent(type,{pointerType:'pen',pointerId:1,isPrimary:true,button:0,buttons:1,clientX:x+dx,clientY:y+dy,bubbles:true});
+        Object.defineProperty(ev,'timeStamp',{value:base+ms});
+        Object.defineProperty(ev,'getCoalescedEvents',{value:()=>extra});
+        overlay.dispatchEvent(ev);
+        return ev;
+      };
+      const one=send('pointerrawupdate',6,0,8);
+      const two=send('pointerrawupdate',12,0,16);
+      assert(g.stroke.points.length===3,'raw should not commit points');
+      const path=()=>page.querySelector('.pen-tip-preview path[d]');
+      assert(!!path()===!!advance,'raw visibility');
+      send('pointermove',12,0,16,[one,two]);
+      assert(g.stroke.points.length===9,'duplicate raw samples');
+      if(advance)assert(Math.abs(path().getTotalLength()-advance)<0.2,'tip distance');
+      send('pointermove',12,6,24);
+      assert(!path(),'tip failed to retract at a turn');
+      send('pointermove',12,12,32);
+      assert(!!path()===!!advance,'straight segment');
+      draw('pointercancel','pen',0.1,0.1);
+      assert(!page.querySelector('.pen-tip-preview')&&!strokes.length,'preview on cancel');
+    };
+    check(0,0);check(1,10);check(2,18);
+  }
+  draw('pointerdown','pen',0.2,0.5,0.1);
+  draw('pointermove','pen',0.4,0.5,0.9);
+  if(mode){
+    const live=page.querySelector('.pdfm-ink-live');
+    assert(live&&live.offsetWidth>0&&live.offsetHeight>0,'live ink not visible');
+    assert(!strokes.length&&!page.querySelector('.pdfm-ink svg'),'incorrect premature commit');
+    if(mode==='eink')assert(live.querySelector('path').getTotalLength()>10,'empty SVG preview');
+    else{
+      const canvas=live.shadowRoot.querySelector('canvas');
+      assert(canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data.some(x=>x),'empty canvas preview');
+    }
+  }
+  draw('pointerdown','touch',0.7,0.9,0.5,2);draw('pointerup','touch',0.7,0.9,0.5,2);
+  draw('pointerup','pen',0.8,0.5);
+  await wait();
+  assert(strokes.length===1&&strokes[0].points[2]!==strokes[0].points[5],'pen pressure or palm rejection failed');
+  assert(page.querySelector('.pdfm-ink svg')&&!session.palette,'ink not drawn or mixed with selection');
+  inkButton('Borracha de traços');
+  draw('pointerdown','mouse',0.5,0.5);draw('pointerup','mouse',0.5,0.5);await wait();
+  assert(strokes.length===0&&!page.querySelector('.pdfm-ink'),'stroke erasure failed');
+  inkButton('Desfazer traço');await wait();
+  assert(strokes.length===1,'undo failed');
+  inkButton('Refazer traço');await wait();
+  assert(strokes.length===0,'redo failed');
+  inkButton('Marca-texto à mão livre');inkButton('Cor e espessura');
+  button(document.querySelector('.pdfm-ink-options'),'Tinta Verde').click();
+  inkButton('Escrever com o dedo');
+  draw('pointerdown','touch',0.1,0.2);draw('pointerup','touch',0.7,0.2);await wait();
+  assert(strokes.length===1&&strokes[0].marker&&strokes[0].color==='#079565','touch marker failed');
+  inkButton('Caneta');
+  draw('pointerdown','mouse',0.3,0.1);draw('pointermove','mouse',0.4,0.2);draw('pointerup','mouse',0.5,0.4);await wait();
+  assert(strokes.length===2&&!strokes[1].marker,'mouse writing failed');
+  page.dataset.pageNumber='2';session.paint();
+  assert(!page.querySelector('.pdfm-ink'),'ink leaked onto another page');
+  page.dataset.pageNumber='1';page.style.width='450px';page.style.height='340px';
+  page.querySelector('.textLayer').dataset.mainRotation='90';
+  session.paint();
+  const rotated=page.querySelector('.pdfm-ink path').getAttribute('d');
+  assert(rotated.startsWith('M8000 '),'rotation failed: '+rotated);
+  if(mode){
+    for(const rotation of [0,90,180,270]){
+      page.querySelector('.textLayer').dataset.mainRotation=String(rotation);
+      session.paint();
+      draw('pointerdown','pen',0.1,0.1);
+      for(let i=1;i<=120;i++)draw('pointermove','pen',0.1+0.006*i,0.1+i*0.005);
+      const live=page.querySelector('.pdfm-ink-live');
+      if(mode==='eink')assert(live.querySelectorAll('path').length===4,'segments');
+      assert(session.ink.preview.count===363,'incremental samples');
+      draw('pointercancel','pen',0.8,0.7);
+      assert(!session.ink.gesture&&strokes.length===2,'cancel');
+    }
+  }
+  inkButton('Concluir escrita');
+  assert(!page.querySelector('.pdfm-ink-live'),'preview retained');
+  assert(!root.classList.contains('pdfm-writing')&&page.querySelectorAll('.pdfm-ink svg').length===2,'ink lost after exit');
   session.destroy();select(3);await wait();
+  assert(!page.querySelector('.pdfm-ink'),'orphan drawing');
   assert(!document.querySelector('.pdfm-palette'),'palette recreated after unload');
   document.querySelector('#result').textContent='PASS';
 })().catch(e=>document.querySelector('#result').textContent='FAIL '+e.stack);

@@ -1,9 +1,13 @@
 "use strict";
-const {Plugin, Notice, Modal, setIcon, setTooltip, Platform, PluginSettingTab, Setting, TFile, requestUrl}=require('obsidian');
-const {COLORS,colorFor,notePath,rotateRect,sameSelection,groupHighlights,readingText,sectionOutline,parseTags,newNote,updateNote}=require('./core');
+const {Plugin, Notice, Modal, setIcon, setTooltip, Platform, PluginSettingTab, Setting, TFile, getAllTags, requestUrl}=require('obsidian');
+const core=require('./core');
+const {COLORS,colorFor,notePath,rotateRect,sameSelection,groupHighlights,readingText,sectionOutline,parseTags,newNote,updateNote}=core;
+const {PdfTagCatalog,documentTags}=require('./pdf-tags');
+const {InkStore,InkController}=require('./ink');
 const DATA='Sistema/Marcações de PDF/Dados';
 const uuid=()=>crypto.randomUUID().replace(/-/g,'');
 const clone=x=>JSON.parse(JSON.stringify(x));
+const isPdf=file=>file?.extension?.toLowerCase()==='pdf';
 const round=n=>Math.round(n*100000)/100000;
 function element(parent,tag,cls,text) {
   const el=parent.ownerDocument.createElement(tag);if(cls)el.className=cls;if(text)el.textContent=text;parent.appendChild(el);return el;
@@ -26,6 +30,142 @@ function swatch(parent,color,label){
   button.style.setProperty('--pdfm-color',color.hex);
   labelControl(button,label+' '+color.label);
   return button;
+}
+const tagKey=tag=>tag.normalize('NFC').replace(/^#/,'').toLocaleLowerCase('pt-BR');
+const tagSearch=tag=>tagKey(tag).normalize('NFD').replace(/\p{M}/gu,'');
+function fileTagEdits(original,input){
+  // Envie só a diferença para que uma tag de citação não vire uma tag permanente do arquivo.
+  const next=parseTags(input),before=new Set(original.map(tagKey)),after=new Set(next.map(tagKey));
+  return [
+    ...original.filter(tag=>!after.has(tagKey(tag))).map(from=>({from,to:null})),
+    ...next.filter(tag=>!before.has(tagKey(tag))).map(to=>({from:null,to}))
+  ];
+}
+function tagEditor(form,existing,known,caption='Tags da citação'){
+  const selected=new Map(existing.map(tag=>[tagKey(tag),tag]));
+  const label=element(form,'label','',caption);
+  const chips=element(form,'div','pdfm-tag-chips');
+  const controls=element(form,'div','pdfm-tag-entry');
+  const input=element(controls,'input');
+  input.id=form.id+'-tag';
+  label.htmlFor=input.id;
+  input.placeholder='Buscar ou criar uma tag';
+  input.autocomplete='off';
+  input.spellcheck=false;
+  input.setAttribute('autocapitalize','off');
+  input.setAttribute('role','combobox');
+  input.setAttribute('aria-autocomplete','list');
+  const add=iconButton(controls,'plus','Adicionar tags');
+  const list=element(form,'div','pdfm-tag-suggestions');
+  list.id=form.id+'-tags';
+  list.setAttribute('role','listbox');
+  list.setAttribute('aria-label','Tags existentes');
+  input.setAttribute('aria-controls',list.id);
+  const error=element(form,'div','pdfm-tag-error');
+  error.setAttribute('role','status');
+  let matches=[],active=-1;
+  const closeList=()=>{
+    list.hidden=true;
+    input.setAttribute('aria-expanded','false');
+    input.removeAttribute('aria-activedescendant');
+  };
+  const drawChips=()=>{
+    chips.replaceChildren();
+    for(const [key,tag] of selected){
+      const chip=element(chips,'div','pdfm-tag-chip');
+      element(chip,'span','','#'+tag);
+      iconButton(chip,'x','Remover #'+tag).onclick=()=>{
+        selected.delete(key);
+        drawChips();
+        input.focus();
+      };
+    }
+    chips.hidden=!selected.size;
+  };
+  const showError=message=>{
+    error.textContent=message;
+    error.hidden=!message;
+    input.setAttribute('aria-invalid',String(!!message));
+  };
+  const addTags=text=>{
+    try{
+      for(const tag of parseTags(text)){
+        const key=tagKey(tag);
+        if(!selected.has(key))selected.set(key,known.get(key)||tag);
+      }
+    }catch(e){
+      showError(e.message);
+      input.focus();
+      return false;
+    }
+    input.value='';
+    showError('');
+    drawChips();
+    closeList();
+    return true;
+  };
+  const choose=tag=>{addTags(tag);input.focus();};
+  const suggest=()=>{
+    list.replaceChildren();
+    active=-1;
+    const query=tagSearch(input.value.trim());
+    const available=[...known].filter(([key])=>!selected.has(key));
+    const starts=[],contains=[];
+    if(query&&!/[\s,;]/u.test(query)){
+      for(const [,tag] of available){
+        const name=tagSearch(tag);
+        if(name.startsWith(query))starts.push(tag);
+        else if(name.includes(query))contains.push(tag);
+      }
+    }
+    matches=starts.concat(contains).slice(0,8);
+    matches.forEach((tag,i)=>{
+      const option=element(list,'div','pdfm-tag-option','#'+tag);
+      option.id=list.id+'-'+i;
+      option.setAttribute('role','option');
+      option.setAttribute('aria-selected','false');
+      option.onmousedown=e=>e.preventDefault();
+      option.onclick=()=>choose(tag);
+    });
+    closeList();
+    if(matches.length){
+      list.hidden=false;
+      input.setAttribute('aria-expanded','true');
+    }
+  };
+  input.oninput=()=>{showError('');suggest();};
+  input.onfocus=suggest;
+  input.onblur=e=>{if(e.relatedTarget&&!list.contains(e.relatedTarget))closeList();};
+  input.onkeydown=e=>{
+    if(e.isComposing)return;
+    if(e.key==='Escape'&&!list.hidden){
+      e.stopPropagation();
+      e.preventDefault();
+      closeList();
+    }else if((e.key==='ArrowDown'||e.key==='ArrowUp')&&!list.hidden){
+      e.preventDefault();
+      const step=e.key==='ArrowDown'?1:-1;
+      const next=active<0&&step<0?matches.length-1:(active+step+matches.length)%matches.length;
+      list.children[active]?.setAttribute('aria-selected','false');
+      active=next;
+      const option=list.children[active];
+      option.setAttribute('aria-selected','true');
+      input.setAttribute('aria-activedescendant',option.id);
+      option.scrollIntoView({block:'nearest'});
+    }else if(e.key==='Enter'&&input.value.trim()){
+      e.preventDefault();
+      if(!list.hidden&&active>=0)choose(matches[active]);
+      else choose(input.value);
+    }
+  };
+  add.onclick=()=>choose(input.value);
+  drawChips();
+  showError('');
+  closeList();
+  return ()=>{
+    if(input.value.trim()&&!addTags(input.value))return null;
+    return [...selected.values()].join(' ');
+  };
 }
 function placePalette(box,x,y){
   const win=box.ownerDocument.defaultView;
@@ -104,22 +244,38 @@ class PDFMarcacoes extends Plugin {
     this.translations=new Map();
     this.docs=new Map(); this.sessions=new Map();this.chain=Promise.resolve();this.stopped=false;
     this.writing=new Set();this.recordsReady=false;
+    this.pdfTags=new PdfTagCatalog(this.app.vault);
+    this.inkStore=new InkStore(this);
     this.addSettingTab(new Options(this.app,this));
     this.addCommand({id:'open-note',name:'Abrir nota do PDF atual',callback:()=>this.active(s=>this.openNote(s.path))});
+    this.addCommand({id:'edit-file-tags',name:'Editar tags do PDF atual',callback:()=>this.active(s=>s.openFileTags())});
     this.addCommand({id:'mark-selection',name:'Marcar seleção com a cor atual',callback:()=>this.active(s=>s.commit(this.settings.color))});
     this.addCommand({id:'manage',name:'Ver e remover marcações do PDF atual',callback:()=>this.active(s=>new Highlights(this.app,this,s.path).open())});
+    this.addCommand({id:'handwriting',name:'Alternar escrita à mão',callback:()=>this.active(s=>s.ink.toggle(!s.ink.enabled))});
     this.addCommand({id:'retry-notes',name:'Atualizar notas pendentes',callback:()=>this.run(async()=>{for(const doc of this.docs.values())await this.syncNote(doc);new Notice('Notas de marcações atualizadas.');})});
+    this.addCommand({id:'sync-pdf-tags',name:'Atualizar tags do PDF atual',callback:()=>this.active(s=>this.fire(async()=>{
+      const doc=this.find(s.path);
+      if(doc)await this.syncPdfTags(doc);
+      else await this.pdfTags.read(this.app.vault.getAbstractFileByPath(s.path),true);
+    }))});
     this.registerEvent(this.app.workspace.on('layout-change',()=>this.refresh()));
-    this.registerEvent(this.app.workspace.on('file-open',()=>this.refresh()));
+    this.registerEvent(this.app.workspace.on('file-open',file=>{this.refresh();this.indexPdfTags(file);}));
     this.registerEvent(this.app.vault.on('rename',(file,old)=>this.fire(()=>this.renamed(file,old))));
+    this.registerEvent(this.app.vault.on('delete',file=>{
+      if(this.inkStore.isPage(file))this.fire(()=>{this.inkStore.pages.delete(file.path);this.paint();});
+      if(isPdf(file)||file.children)this.fire(()=>this.pdfTags.move(file.path,null));
+    }));
     const refreshRecord=file=>{
+      if(this.inkStore.isPage(file)&&!this.writing.has(file.path))
+        this.fire(async()=>{await this.inkStore.read(file);this.paint();});
       if(file.path.startsWith(DATA+'/')&&file.extension==='json'&&!this.writing.has(file.path))
         this.fire(async()=>{await this.readRecord(file);this.paint();});
     };
     for(const event of ['create','modify'])this.registerEvent(this.app.vault.on(event,refreshRecord));
     // At cold startup getFiles() may still be empty until the vault/layout is ready.
     this.app.workspace.onLayoutReady(()=>this.fire(async()=>{
-      await this.loadRecords();this.recordsReady=true;this.paint();this.refresh();
+      await this.loadRecords();await this.inkStore.load();this.recordsReady=true;this.paint();this.refresh();
+      for(const leaf of this.sessions.keys())this.indexPdfTags(leaf.view.file);
       for(const doc of this.docs.values())if(emptyRecord(doc)&&doc.notePath)await this.syncNote(doc);
     }));
     this.registerInterval(window.setInterval(()=>this.refresh(),1500));
@@ -220,10 +376,52 @@ class PDFMarcacoes extends Plugin {
     }
     return path;
   }
-  async saveChanges(doc,repaint=false){
+  indexPdfTags(file){
+    if(!isPdf(file)||!this.recordsReady||this.writing.has(file.path))return;
+    this.fire(async()=>{
+      try{await this.pdfTags.read(file);}
+      catch(error){console.debug('PDF Marcações: metadados indisponíveis em '+file.path,error.message);}
+    });
+  }
+  editPdfTags(path,edits,expectedFile){
+    return this.run(async()=>{
+      const file=this.app.vault.getAbstractFileByPath(path);
+      if(!isPdf(file)||(expectedFile&&file!==expectedFile))throw Error('O PDF não está mais disponível.');
+      this.writing.add(path);
+      try{return await this.pdfTags.edit(file,edits);}
+      finally{this.writing.delete(path);}
+    });
+  }
+  editPdfTagsBatch(entries,onProgress){
+    return this.run(async()=>{
+      const jobs=entries.map(entry=>{
+        const file=this.app.vault.getAbstractFileByPath(entry.path);
+        return {...entry,file:isPdf(file)?file:null};
+      });
+      for(const {path} of jobs)this.writing.add(path);
+      try{return await this.pdfTags.editBatch(jobs,onProgress);}
+      finally{for(const {path} of jobs)this.writing.delete(path);}
+    });
+  }
+  async syncPdfTags(doc,restoreTags=[]){
+    if(!this.pdfTags)return;
+    const file=this.app.vault.getAbstractFileByPath(doc.pdfPath);
+    if(!isPdf(file))return;
+    const path=file.path;
+    this.writing.add(path);
+    try{await this.pdfTags.write(file,{highlightTags:documentTags(doc),restoreTags});}
+    catch(error){new Notice('As tags das marcações foram salvas. Não foi possível gravá-las no PDF. '+error.message,9000);}
+    finally{this.writing.delete(path);}
+  }
+  async saveChanges(doc,repaint=false,forcePdfTags=false,restoreTags=[]){
+    const before=documentTags(this.find(doc.pdfPath));
+    const tagsChanged=JSON.stringify(before)!==JSON.stringify(documentTags(doc));
     await this.persist(doc);
     if(repaint)this.paint();
-    await this.syncNote(doc);
+    try{await this.syncNote(doc);}
+    finally{
+      if(forcePdfTags||tagsChanged)await this.syncPdfTags(doc,restoreTags);
+    }
   }
   documentForPdf(path){
     const pdf=this.app.vault.getAbstractFileByPath(path);
@@ -262,12 +460,30 @@ class PDFMarcacoes extends Plugin {
     [doc.sections[a],doc.sections[b]]=[next,section];
     await this.saveChanges(doc);
   }
+  knownTags(extra=[]){
+    const tags=new Map();
+    const add=tag=>{
+      const key=tagKey(tag);
+      if(!tags.has(key))tags.set(key,tag.replace(/^#/,'').normalize('NFC'));
+    };
+    const {vault,metadataCache}=this.app;
+    for(const file of vault.getMarkdownFiles()){
+      const cache=metadataCache.getFileCache(file);
+      if(cache)for(const tag of getAllTags(cache)||[])add(tag);
+    }
+    for(const doc of this.docs.values()){
+      for(const mark of doc.highlights)for(const tag of mark.tags||[])add(tag);
+    }
+    for(const tag of extra)if(typeof tag==='string')add(tag);
+    return new Map([...tags].sort(([,a],[,b])=>a.localeCompare(b,'pt-BR')));
+  }
   async setTags(path,id,input){
     const doc=this.documentForPdf(path);
     const highlight=doc.highlights.find(h=>h.id===id);
     if(!highlight)throw Error('A marcação já não está disponível.');
+    const previous=new Set((highlight.tags||[]).map(tagKey));
     highlight.tags=parseTags(input);
-    await this.saveChanges(doc);
+    await this.saveChanges(doc,false,true,highlight.tags.filter(tag=>!previous.has(tagKey(tag))));
   }
   async deleteSection(path,id,expected,mode,targetId=null,newTitle=null){
     const doc=this.documentForPdf(path);
@@ -286,9 +502,10 @@ class PDFMarcacoes extends Plugin {
         destination=targetId;
       }
     }
+    const displaced=mode==='delete'?[]:groupHighlights(doc).filter(g=>scope.ids.has(g.section?.id)).flatMap(g=>g.marks);
     doc.sections=remaining;
     if(mode==='delete')doc.highlights=doc.highlights.filter(h=>!scope.ids.has(h.sectionId));
-    else for(const mark of doc.highlights)if(scope.ids.has(mark.sectionId))mark.sectionId=destination;
+    else core.assignSection(doc,displaced,destination);
     if(scope.ids.has(doc.activeSectionId))doc.activeSectionId=destination;
     await this.saveChanges(doc,true);
   }
@@ -298,10 +515,22 @@ class PDFMarcacoes extends Plugin {
     if(highlightId){
       const h=doc.highlights.find(h=>h.id===highlightId);
       if(!h)throw Error('A marcação já não está disponível.');
-      h.sectionId=sectionId||null;
+      if((h.sectionId||null)!==(sectionId||null))core.assignSection(doc,[h],sectionId||null);
     }else doc.activeSectionId=sectionId||null;
     await this.persist(doc);
     if(highlightId)await this.syncNote(doc);
+  }
+  async moveHighlight(path,id,sectionId,anchorId,after){
+    const doc=this.documentForPdf(path);
+    if(!core.placeHighlight(doc,id,sectionId,anchorId,after))return;
+    await this.persist(doc);
+    await this.syncNote(doc);
+  }
+  async restoreReadingOrder(path,sectionId){
+    const doc=this.documentForPdf(path);
+    for(const mark of doc.highlights)if((mark.sectionId||null)===sectionId)delete mark.manualOrder;
+    await this.persist(doc);
+    await this.syncNote(doc);
   }
   async record(path,selection,color){
     if(!this.recordsReady){await this.loadRecords();this.recordsReady=true;}
@@ -309,7 +538,11 @@ class PDFMarcacoes extends Plugin {
     const doc=this.documentForPdf(path);
     const found=doc.highlights.find(h=>sameSelection(h,selection));
     if(found)found.color=color;
-    else doc.highlights.push({...clone(selection),sectionId:doc.activeSectionId||null,id:uuid(),color,created:new Date().toISOString()});
+    else {
+      const mark={...clone(selection),id:uuid(),color,created:new Date().toISOString()};
+      core.assignSection(doc,[mark],doc.activeSectionId||null);
+      doc.highlights.push(mark);
+    }
     await this.saveChanges(doc,true);
     return this.find(path);
   }
@@ -332,6 +565,7 @@ class PDFMarcacoes extends Plugin {
     return this.run(async()=>{const doc=this.find(path);const file=doc&&await this.syncNote(doc);if(file)await this.app.workspace.getLeaf('split').openFile(file);else new Notice('Faça a primeira marcação ou crie uma seção para abrir o fichamento.');});
   }
   async renamed(file,old){
+    if(this.inkStore&&(isPdf(file)||file.children))await this.inkStore.rename(old,file.path);
     const movedPath=path=>path===old||path?.startsWith(old+'/')?file.path+path.slice(old.length):path;
     for(const original of [...this.docs.values()]){
       const pdfPath=movedPath(original.pdfPath);
@@ -354,6 +588,7 @@ class PDFMarcacoes extends Plugin {
       }
       await this.saveChanges(doc);
     }
+    if(this.pdfTags&&(isPdf(file)||file.children))await this.pdfTags.move(old,file.path);
     this.refresh();this.paint();
   }
   active(fn){const leaf=this.app.workspace.getMostRecentLeaf();const s=this.sessions.get(leaf);if(!s){new Notice('Abra um PDF no leitor nativo do Obsidian.');return;}Promise.resolve(fn(s)).catch(e=>console.error(e));}
@@ -372,13 +607,14 @@ class PDFSession {
     this.bar=element(this.root,'div','pdfm-toolbar');this.bar.hidden=true;this.bar.setAttribute('role','toolbar');this.bar.setAttribute('aria-label','Marcações de PDF');
     this.title=element(this.bar,'span','pdfm-title');
     this.auto=iconButton(this.bar,'zap','Marcação automática','pdfm-auto');this.auto.addEventListener('click',()=>{plugin.settings.automatic=!plugin.settings.automatic;void plugin.saveData(plugin.settings);for(const s of plugin.sessions.values())s.updateButtons();});
+    iconButton(this.bar,'tag','Tags do PDF','pdfm-file-tags').onclick=()=>this.openFileTags();
     const note=iconButton(this.bar,'file-text','Abrir nota');note.addEventListener('click',()=>void plugin.openNote(this.path).catch(()=>{}));
     const manage=iconButton(this.bar,'list','Marcações salvas');manage.addEventListener('click',()=>new Highlights(plugin.app,plugin,this.path).open());
     this.status=element(this.bar,'span','pdfm-status','Selecione texto e use o botão direito para escolher a cor.');this.status.setAttribute('role','status');
     this.updateButtons();
     this.touchMode=!!Platform?.isMobile;
     this.onPointerUp=e=>{
-      if(this.bar.contains(e.target)||e.button>0)return;
+      if(this.ink.enabled||this.bar.contains(e.target)||e.button>0)return;
       if(e.pointerType==='touch')this.touchMode=true;
       if(this.touchMode){
         const tap=this.tapStart;this.tapStart=null;
@@ -390,9 +626,9 @@ class PDFSession {
       }
       else this.captureAndAuto(e);
     };
-    this.onKey=e=>{if(e.key==='Shift' || (e.shiftKey&&e.key.startsWith('Arrow')))this.captureAndAuto();};
+    this.onKey=e=>{if(!this.ink.enabled&&(e.key==='Shift' || (e.shiftKey&&e.key.startsWith('Arrow'))))this.captureAndAuto();};
     this.onDismiss=e=>{
-      if(this.sectionDialog)return;
+      if(this.ink.enabled||this.sectionDialog)return;
       if(this.palette?.contains(e.target))return;
       this.pressedSelection=null;
       clearTimeout(this.captureTimer);
@@ -415,7 +651,7 @@ class PDFSession {
     this.onTouchStart=e=>{
       const t=e.touches[0];
       this.nativeTap=null;
-      if(e.touches.length!==1||this.bar.contains(e.target))return;
+      if(this.ink.enabled||e.touches.length!==1||this.bar.contains(e.target))return;
       this.touchMode=true;
       this.touchSelecting=true;
       clearTimeout(this.wordTimer);
@@ -445,7 +681,7 @@ class PDFSession {
       if(tap&&e.pointerId===tap.id&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>=9)this.cancelTap();
     };
     this.onClick=e=>{
-      if(this.bar.contains(e.target)||!this.touchMode)return;
+      if(this.ink.enabled||this.bar.contains(e.target)||!this.touchMode)return;
       const handled=this.touchClickHandled;this.touchClickHandled=false;
       if(handled||!e.detail)return;
       const hits=this.markedAt(e);
@@ -490,6 +726,7 @@ class PDFSession {
     const Win=this.doc.defaultView;
     this.listeners=new Win.AbortController();
     const signal=this.listeners.signal;
+    this.ink=new InkController(this,{element,iconButton,swatch,android:Platform?.isAndroidApp},signal);
     for(const [type,listener] of Object.entries(touchListeners)){
       this.root.addEventListener(type,listener,{capture:true,passive:true,signal});
     }
@@ -502,7 +739,17 @@ class PDFSession {
     this.doc.addEventListener('selectionchange',this.onSelectionChange,{signal});
     this.doc.addEventListener('pointerdown',this.onDismiss,{capture:true,signal});
     this.doc.addEventListener('keydown',this.onEscape,{signal});
-    this.observer=new Win.MutationObserver(m=>{if(m.some(x=>!x.target.closest?.('.pdfm-toolbar,.pdfm-layer')))this.schedulePaint();});
+    const inkLayers='.pdfm-ink,.pdfm-ink-live,.pen-tip-preview';
+    const ownLayers='.pdfm-toolbar,.pdfm-layer,'+inkLayers;
+    this.observer=new Win.MutationObserver(records=>{
+      for(const record of records){
+        if(record.target.closest?.(ownLayers))continue;
+        if(record.type==='childList' && [...record.addedNodes,...record.removedNodes]
+          .every(node=>node.matches?.(inkLayers)))continue;
+        this.schedulePaint();
+        break;
+      }
+    });
     this.observer.observe(this.root,{childList:true,subtree:true,attributes:true,attributeFilter:['data-page-number','data-main-rotation','style']});
     this.resize=new Win.ResizeObserver(()=>this.schedulePaint());this.resize.observe(this.root);
     this.paint();
@@ -564,8 +811,17 @@ class PDFSession {
     this.doc.getSelection()?.removeAllRanges();
     new MarkDetails(this.plugin.app,this.plugin,this.path,id,mode).open();
   }
+  openFileTags(){
+    clearTimeout(this.captureTimer);
+    this.pending=null;
+    this.hidePalette();
+    this.doc.getSelection()?.removeAllRanges();
+    this.ink.showSettings(false);
+    new PdfFileTags(this.plugin,this.path).open();
+  }
   scheduleTouchPalette(){
     clearTimeout(this.captureTimer);
+    if(this.ink.enabled)return;
     this.captureTimer=setTimeout(()=>{
       if(this.editing||this.sectionPanel)return;
       const sel=this.doc.getSelection();
@@ -808,6 +1064,7 @@ class PDFSession {
     for(const page of this.root.querySelectorAll('.pdfViewer .page[data-page-number]')){
       const rotation=this.rotation(page);
       const pageNumber=Number(page.dataset.pageNumber);
+      this.ink.paint(page,pageNumber,rotation);
       let layer=page.querySelector(':scope > .pdfm-layer');
       const last=layer?.pdfmPaint;
       if(!force&&last?.page===pageNumber&&last.rotation===rotation&&last.highlights===record?.highlights)continue;
@@ -846,6 +1103,7 @@ class PDFSession {
   destroy(){
     this.destroyed=true;
     this.listeners.abort();
+    this.ink.destroy();
     this.sectionDialog?.close();
     this.hidePalette();
     this.observer.disconnect();
@@ -935,6 +1193,61 @@ class DeleteSection extends Modal {
   }
   onClose(){this.contentEl.empty();this.onFinished();}
 }
+class PdfFileTags extends Modal {
+  constructor(plugin,path){
+    super(plugin.app);Object.assign(this,{plugin,path});
+  }
+  async onOpen(){
+    const root=this.contentEl;
+    element(root,'h2','','Tags do PDF');
+    element(root,'div','pdfm-file-title',this.path.split('/').pop());
+    const status=element(root,'div','pdfm-file-status','Carregando tags…');
+    status.setAttribute('role','status');
+    try{
+      await this.plugin.chain;
+      if(this.closed)return;
+      const file=this.plugin.app.vault.getAbstractFileByPath(this.path);
+      if(!isPdf(file))throw Error('O PDF não está mais disponível.');
+      const {tags,external,known}=await this.plugin.pdfTags.editorState(file);
+      if(this.closed)return;
+      status.textContent=external?'As tags ficam no catálogo do Painel. O arquivo original será preservado.':'As marcações e o fichamento permanecem como estão.';
+      const layout=element(root,'div','pdfm-details-form');
+      const form=element(layout,'form','pdfm-tag-editor');
+      form.id='pdfm-file-'+uuid();
+      const readTags=tagEditor(form,tags,this.plugin.knownTags(known),'Tags do arquivo');
+      const footer=element(form,'div','pdfm-dialog-actions');
+      const cancel=element(footer,'button','','Cancelar');
+      cancel.type='button';
+      cancel.onclick=()=>this.close();
+      const save=element(footer,'button','mod-cta','Salvar');
+      save.type='submit';
+      form.onsubmit=async e=>{
+        e.preventDefault();
+        if(save.disabled||this.closed)return;
+        const input=readTags();
+        if(input===null)return;
+        const edits=fileTagEdits(tags,input);
+        if(!edits.length){this.close();return;}
+        layout.inert=save.disabled=true;
+        save.textContent='Salvando…';
+        try{
+          const storage=await this.plugin.editPdfTags(this.path,edits,file);
+          if(!this.closed)this.close();
+          new Notice(storage==='catalog'?'Tags salvas no catálogo do Painel. O PDF foi preservado.':'Tags gravadas no PDF.');
+        }catch(error){
+          if(!this.closed){
+            status.textContent=error.message;
+            layout.inert=save.disabled=false;
+            save.textContent='Salvar';
+          }
+        }
+      };
+    }catch(error){
+      if(!this.closed)status.textContent='Não foi possível carregar as tags. '+error.message;
+    }
+  }
+  onClose(){this.closed=true;this.contentEl.empty();}
+}
 class MarkDetails extends Modal {
   constructor(app,plugin,path,id,mode){
     super(app);Object.assign(this,{plugin,path,id,mode});
@@ -950,13 +1263,12 @@ class MarkDetails extends Modal {
     const layout=element(root,'div','pdfm-details-form');
     const form=element(layout,'form');
     form.id='pdfm-detail-'+uuid();
-    const label=element(form,'label','',tags?'Tags separadas por espaço ou vírgula':'Seção ou subseção');
-    let field;
+    let field,readTags;
     if(tags){
-      field=element(label,'input');
-      field.value=(mark.tags||[]).map(t=>'#'+t).join(' ');
-      field.placeholder='#teologia #ética/justiça';
+      form.classList.add('pdfm-tag-editor');
+      readTags=tagEditor(form,mark.tags||[],this.plugin.knownTags());
     }else{
+      const label=element(form,'label','','Seção ou subseção');
       const manager=element(layout,'div');
       const refresh=preferred=>{
         if(this.closed)return;
@@ -1019,19 +1331,174 @@ class MarkDetails extends Modal {
     save.type='submit';save.setAttribute('form',form.id);
     form.onsubmit=e=>{
       e.preventDefault();
-      const value=field.value;
+      const value=tags?readTags():field.value;
+      if(value===null)return;
       finish(()=>tags?this.plugin.setTags(this.path,this.id,value):this.plugin.setSection(this.path,value,this.id));
     };
   }
   onClose(){this.closed=true;this.sectionDialog?.close();this.contentEl.empty();}
 }
+// Obsidian scrolls the modal itself on some platforms and the content on others.
+function listScroller(root){
+  const win=root.ownerDocument.defaultView;
+  const modal=root.closest('.modal');
+  for(let el=root;el;el=el.parentElement){
+    if(el.scrollHeight>el.clientHeight && /auto|scroll|overlay/.test(win.getComputedStyle(el).overflowY))return el;
+    if(el===modal)break;
+  }
+  return modal||root;
+}
+
+class HighlightDrag {
+  constructor(view,grip,row,event){
+    this.view=view;
+    this.grip=grip;
+    this.row=row;
+    this.root=view.contentEl;
+    this.win=this.root.ownerDocument.defaultView;
+    this.scroll=listScroller(this.root);
+    this.pointer=event.pointerId;
+    this.startX=event.clientX;
+    this.startY=event.clientY;
+    this.events=new this.win.AbortController();
+    const listen=(el,type,fn)=>el.addEventListener(type,fn,{signal:this.events.signal,capture:true});
+    const track=fn=>e=>{if(e.pointerId===this.pointer)fn(e);};
+    listen(this.win,'pointermove',track(e=>this.move(e)));
+    listen(this.win,'pointerup',track(e=>this.end(e)));
+    listen(this.win,'pointercancel',track(()=>this.cancel()));
+    listen(grip,'lostpointercapture',track(()=>this.cancel()));
+    listen(this.win,'blur',()=>this.cancel());
+    listen(this.win,'keydown',e=>{
+      if(e.key!=='Escape')return;
+      e.preventDefault();e.stopImmediatePropagation();this.cancel();
+    });
+    listen(grip,'contextmenu',e=>e.preventDefault());
+    if(grip.setPointerCapture && this.root.isConnected){
+      try{grip.setPointerCapture(this.pointer);}catch{/* Window listeners still handle the drag. */}
+    }
+  }
+  move(e){
+    this.x=e.clientX;this.y=e.clientY;
+    if(!this.ghost){
+      if(Math.hypot(this.x-this.startX,this.y-this.startY)<5)return;
+      this.targets=[...this.root.querySelectorAll('.pdfm-group,.pdfm-row')];
+      this.row.classList.add('pdfm-lifted');
+      this.root.classList.add('pdfm-dragging');
+      const doc=this.root.ownerDocument;
+      this.ghost=element(this.root.closest('dialog')||doc.body,'div','pdfm-drag-preview');
+      this.ghost.setAttribute('aria-hidden','true');
+      this.ghost.style.setProperty('--pdfm-color',this.row.style.getPropertyValue('--pdfm-color'));
+      this.ghost.textContent=this.row.querySelector('.pdfm-quote').textContent.slice(0,96);
+      this.width=this.ghost.offsetWidth;
+    }
+    if(!this.frame)this.frame=this.win.requestAnimationFrame(()=>this.update());
+  }
+  target(){
+    const bounds=this.scroll.getBoundingClientRect();
+    if(this.x<bounds.left||this.x>bounds.right||this.y<bounds.top||this.y>bounds.bottom)return null;
+    // Split the gap between neighboring cards. Look up only nearby bounds in long lists.
+    let lo=0,hi=this.targets.length-1;
+    while(lo<hi){
+      const mid=(lo+hi)>>1;
+      const end=this.targets[mid].getBoundingClientRect().bottom;
+      const start=this.targets[mid+1].getBoundingClientRect().top;
+      if(this.y<(end+start)/2)hi=mid;
+      else lo=mid+1;
+    }
+    const el=this.targets[lo];
+    if(el===this.row || !el?.isConnected)return null;
+    const box=el.getBoundingClientRect();
+    const heading=el.classList.contains('pdfm-group');
+    return {el,heading,after:!heading && this.y>(box.top+box.bottom)/2};
+  }
+  update(){
+    this.frame=0;
+    const box=this.scroll.getBoundingClientRect();
+    const edge=Math.min(64,box.height/5);
+    const delta=Math.max(-1,Math.min(1,Math.max(0,this.y-box.bottom+edge)/edge-Math.max(0,box.top+edge-this.y)/edge));
+    const old=this.scroll.scrollTop;
+    if(delta && this.x>=box.left && this.x<=box.right){
+      this.scroll.scrollTop+=Math.sign(delta)*Math.ceil(15*delta*delta);
+      if(this.scroll.scrollTop!==old)this.frame=this.win.requestAnimationFrame(()=>this.update());
+    }
+    const hit=this.target();
+    const cls=hit?.heading?'pdfm-drop-group':hit?.after?'pdfm-drop-after':'pdfm-drop-before';
+    if(this.hit!==hit?.el || this.cls!==cls){
+      this.hit?.classList.remove(this.cls);
+      this.hit=hit?.el;this.cls=cls;
+      this.hit?.classList.add(cls);
+    }
+    const left=Math.max(6,Math.min(this.x+12,this.win.innerWidth-this.width-6));
+    const top=this.y>58?this.y-50:this.y+18;
+    this.ghost.style.transform='translate3d('+left+'px,'+top+'px,0)';
+  }
+  end(e){
+    this.x=e.clientX;this.y=e.clientY;
+    const hit=this.ghost&&this.target();
+    this.cancel();
+    if(hit)this.view.move(this.row.dataset.id,hit.el.dataset.section||null,hit.el.dataset.id||null,hit.after);
+  }
+  cancel(){
+    this.events.abort();
+    if(this.frame)this.win.cancelAnimationFrame(this.frame);
+    if(this.grip.hasPointerCapture?.(this.pointer))this.grip.releasePointerCapture(this.pointer);
+    this.hit?.classList.remove(this.cls);
+    this.ghost?.remove();
+    this.row.classList.remove('pdfm-lifted');
+    this.root.classList.remove('pdfm-dragging');
+    this.view.drag=null;
+  }
+}
+
 class Highlights extends Modal {
   constructor(app,plugin,path){super(app);this.plugin=plugin;this.path=path;}
-  onOpen(){this.render();}
-  render(){
+  onOpen(){this.closed=false;this.render();}
+  change(task,id,focus=false){
+    if(this.saving||this.closed||this.drag)return;
+    this.saving=true;
+    this.contentEl.setAttribute('aria-busy','true');
+    this.plugin.fire(async()=>{
+      try{await task();}
+      finally{
+        this.saving=false;
+        this.contentEl.removeAttribute('aria-busy');
+        if(!this.closed)this.render(id,focus);
+      }
+    });
+  }
+  move(id,sectionId,anchorId,after,focus=false){
+    this.change(()=>this.plugin.moveHighlight(this.path,id,sectionId,anchorId,after),id,focus);
+  }
+  bindGrip(grip,row){
+    grip.onpointerdown=e=>{
+      if(e.button!==0 || e.isPrimary===false || this.saving || this.drag)return;
+      e.preventDefault();e.stopPropagation();
+      this.drag=new HighlightDrag(this,grip,row,e);
+    };
+    grip.onkeydown=e=>{
+      if(!['ArrowUp','ArrowDown'].includes(e.key))return;
+      e.preventDefault();e.stopPropagation();
+      const down=e.key==='ArrowDown';
+      const rows=[...this.contentEl.querySelectorAll('.pdfm-row')];
+      const neighbor=rows[rows.indexOf(row)+(down?1:-1)];
+      if(neighbor?.dataset.section===row.dataset.section){
+        this.move(row.dataset.id,row.dataset.section||null,neighbor.dataset.id,down,true);
+        return;
+      }
+      const groups=[...this.contentEl.querySelectorAll('.pdfm-group')];
+      const i=groups.findIndex(g=>g.dataset.section===row.dataset.section);
+      const dest=groups[i+(down?1:-1)];
+      if(!dest)return;
+      const last=down?null:rows.filter(r=>r.dataset.section===dest.dataset.section).at(-1);
+      this.move(row.dataset.id,dest.dataset.section||null,last?.dataset.id||null,!!last,true);
+    };
+  }
+  render(revealId,focus=false){
+    this.drag?.cancel();
     const root=this.contentEl;
-    const scroll=root.closest('.modal')||root;
+    const scroll=listScroller(root);
     const offset=scroll.scrollTop;
+    let moved;
     root.empty();root.classList.add('pdfm-library');
     const doc=this.plugin.find(this.path);
     const count=doc?.highlights.length||0;
@@ -1042,13 +1509,28 @@ class Highlights extends Modal {
     if(!count)element(root,'p','pdfm-empty','Nenhuma marcação neste PDF.');
     const groups=groupHighlights(doc);
     for(const group of groups){
-      if(!group.marks.length)continue;
-      if(groups.length>1)element(root,'h3','pdfm-group',group.label);
+      const section=group.section?.id||'';
+      let title=head;
+      if(groups.length>1){
+        title=element(root,'h3','pdfm-group');
+        title.dataset.section=section;
+        element(title,'span','',group.label);
+        if(!group.marks.length)element(title,'span','pdfm-empty-target','Solte aqui');
+      }
+      if(group.marks.some(h=>Number.isSafeInteger(h.manualOrder))){
+        const reset=iconButton(title,'list-restart','Restaurar ordem das páginas em '+group.label,'pdfm-reset-order');
+        reset.onclick=()=>this.change(()=>this.plugin.restoreReadingOrder(this.path,section||null));
+      }
       for(const h of group.marks){
         const row=element(root,'article','pdfm-row');
+        row.dataset.id=h.id;
+        row.dataset.section=section;
         const color=colorFor(h.color);
         row.style.setProperty('--pdfm-color',color.hex);
         const meta=element(row,'div','pdfm-meta');
+        const grip=iconButton(meta,'grip-vertical','Arrastar para reordenar ou mudar de seção · ↑ ↓','pdfm-grip');
+        this.bindGrip(grip,row);
+        if(h.id===revealId)moved=grip;
         element(meta,'span','pdfm-color-name',color.label);
         element(meta,'span','','p. '+[...new Set(h.parts.map(p=>p.page))].join(', '));
         element(row,'p','pdfm-quote',readingText(h.text));
@@ -1060,17 +1542,11 @@ class Highlights extends Modal {
         const field=element(actions,'label','pdfm-section-field','Seção ');
         const select=sectionOptions(field,doc,h.sectionId,'Seção desta citação');
         select.onchange=()=>{
-          const target=select.value;select.disabled=true;
-          this.plugin.fire(async()=>{
-            try{await this.plugin.setSection(this.path,target,h.id);this.render();}
-            finally{select.disabled=false;select.value=this.plugin.find(this.path)?.highlights.find(m=>m.id===h.id)?.sectionId||'';}
-          });
+          const target=select.value;
+          this.change(()=>this.plugin.setSection(this.path,target,h.id),h.id);
         };
         const remove=iconButton(actions,'trash-2','Remover marcação','pdfm-remove pdfm-danger');
-        remove.onclick=()=>{
-          remove.disabled=true;
-          this.plugin.fire(async()=>{try{await this.plugin.remove(this.path,h.id);this.render();}finally{remove.disabled=false;}});
-        };
+        remove.onclick=()=>this.change(()=>this.plugin.remove(this.path,h.id));
       }
     }
     if(doc&&!emptyRecord(doc)){
@@ -1078,8 +1554,12 @@ class Highlights extends Modal {
       recover.onclick=()=>this.plugin.fire(async()=>{await this.plugin.syncNote(this.plugin.find(this.path),true);new Notice('Nota recuperada em um novo arquivo.');});
     }
     scroll.scrollTop=offset;
+    if(moved){
+      moved.scrollIntoView({block:'nearest',inline:'nearest'});
+      if(focus)moved.focus({preventScroll:true});
+    }
   }
-  onClose(){this.contentEl.empty();}
+  onClose(){this.closed=true;this.drag?.cancel();this.contentEl.empty();}
 }
 class Options extends PluginSettingTab {
   constructor(app,plugin){super(app,plugin);this.plugin=plugin;}
@@ -1092,7 +1572,7 @@ class Options extends PluginSettingTab {
     }));
     element(this.containerEl,'p','','Abra um PDF no leitor nativo. Selecione texto e clique com o botão direito para escolher uma das cinco cores. A nota é criada ao lado do livro, ao criar a primeira marcação ou seção.');
     new Setting(this.containerEl).setName('Marcar ao selecionar').setDesc('Com mouse ou teclado, salva a seleção com a cor escolhida. Por toque, ajuste as alças e confirme numa cor. Toque breve em uma marcação salva para editar.').addToggle(t=>t.setValue(this.plugin.settings.automatic).onChange(async v=>{this.plugin.settings.automatic=v;await this.plugin.saveData(this.plugin.settings);for(const s of this.plugin.sessions.values())s.updateButtons();}));
-    element(this.containerEl,'p','','As cores aparecem neste leitor. O PDF original não é alterado. Os trechos ficam em Markdown; as posições ficam em Sistema/Marcações de PDF/Dados. PDFs de imagem precisam de OCR prévio para selecionar texto.');
+    element(this.containerEl,'p','','As cores aparecem neste leitor. As tags das marcações também ficam nos metadados do PDF. Os trechos ficam em Markdown e as posições ficam em Sistema/Marcações de PDF/Dados. PDFs de imagem precisam de OCR prévio para selecionar texto.');
   }
 }
 module.exports=PDFMarcacoes;

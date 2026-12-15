@@ -60,10 +60,43 @@ function parseTags(input) {
 function groupHighlights(doc){
   const loose={label:'Sem seção',marks:[]};
   const groups=new Map(sectionOutline(doc?.sections).map(entry=>[entry.section.id,{...entry,marks:[]}]));
-  for(const mark of [...(doc?.highlights||[])].sort(compareHighlights)){
+  for(const mark of doc?.highlights||[]){
     (groups.get(mark.sectionId)||loose).marks.push(mark);
   }
-  return [loose,...groups.values()];
+  const result=[loose,...groups.values()];
+  for(const group of result){
+    group.marks.sort((a,b)=>rank(a)-rank(b)||compareHighlights(a,b));
+  }
+  return result;
+}
+// Order is local to the destination. Never change physical coordinates or the
+// array used to paint highlights and resolve clicks on overlapping passages.
+const rank=h=>Number.isSafeInteger(h.manualOrder)?h.manualOrder:Number.MAX_SAFE_INTEGER;
+function assignSection(doc,marks,sectionId){
+  let last=-1;
+  for(const other of doc.highlights){
+    if((other.sectionId||null)===sectionId && Number.isSafeInteger(other.manualOrder))
+      last=Math.max(last,other.manualOrder);
+  }
+  for(const mark of marks){
+    mark.sectionId=sectionId;
+    if(last>=0)mark.manualOrder=++last;
+    else delete mark.manualOrder;
+  }
+}
+function placeHighlight(doc,id,sectionId,anchorId=null,after=false){
+  const mark=doc.highlights.find(h=>h.id===id);
+  const target=groupHighlights(doc).find(g=>(g.section?.id||null)===sectionId);
+  if(!mark||!target)throw Error('A marcação ou o destino mudou. Confira a lista atualizada.');
+  if(id===anchorId)return false;
+  const next=target.marks.filter(h=>h!==mark);
+  const anchor=anchorId===null?0:next.findIndex(h=>h.id===anchorId);
+  if(anchor<0)throw Error('A posição de destino mudou. Confira a lista atualizada.');
+  next.splice(anchor+(anchorId!==null&&after?1:0),0,mark);
+  if(next.length===target.marks.length && next.every((h,i)=>h===target.marks[i]))return false;
+  mark.sectionId=sectionId;
+  next.forEach((h,i)=>{h.manualOrder=i;});
+  return true;
 }
 function renderBlock(doc) {
   const rows=[`<!-- pdf-marcacoes:${doc.id}:start -->`, '## Trechos marcados', '', 'PDF: '+pdfLink(doc.pdfPath,null,doc.pdfPath.split('/').pop()),''];
@@ -106,4 +139,4 @@ function newNote(doc) {
   const title=doc.pdfPath.split('/').pop().replace(/\.pdf$/i,'');
   return `---\ntags:\n  - tipo/marcacoes-pdf\npdf_marcacoes_id: ${doc.id}\n---\n\n# ${escapeMD(title)} — Marcações\n\n## Minhas anotações\n\nEscreva seus comentários aqui. Os trechos abaixo são atualizados pelo leitor.\n\n${renderBlock(doc)}\n`;
 }
-module.exports={COLORS,colorFor,escapeMD,pdfLink,notePath,rotateRect,sameSelection,compareHighlights,readingText,sectionOutline,parseTags,groupHighlights,renderBlock,updateNote,newNote};
+module.exports={COLORS,colorFor,escapeMD,pdfLink,notePath,rotatePoint,rotateRect,sameSelection,compareHighlights,readingText,sectionOutline,parseTags,groupHighlights,assignSection,placeHighlight,renderBlock,updateNote,newNote};
