@@ -272,7 +272,7 @@ class PDFMarcacoes extends Plugin {
         this.fire(async()=>{await this.readRecord(file);this.paint();});
     };
     for(const event of ['create','modify'])this.registerEvent(this.app.vault.on(event,refreshRecord));
-    // At cold startup getFiles() may still be empty until the vault/layout is ready.
+    // Wait for the vault to populate the data folders on cold startup.
     this.app.workspace.onLayoutReady(()=>this.fire(async()=>{
       await this.loadRecords();await this.inkStore.load();this.recordsReady=true;this.paint();this.refresh();
       for(const leaf of this.sessions.keys())this.indexPdfTags(leaf.view.file);
@@ -311,7 +311,9 @@ class PDFMarcacoes extends Plugin {
       throw error;
     }
   }
-  async loadRecords(){for(const f of this.app.vault.getFiles().filter(f=>f.path.startsWith(DATA+'/')&&f.extension==='json'))await this.readRecord(f);}
+  async loadRecords(){
+    for(const file of core.jsonFilesIn(this.app.vault,DATA))await this.readRecord(file);
+  }
   async readRecord(f){
     try {const d=JSON.parse(await this.app.vault.read(f));if(d.schema===1&&typeof d.id==='string'&&typeof d.pdfPath==='string'&&Array.isArray(d.highlights))this.docs.set(d.id,d);}
     catch(e){console.error('PDF Marcações: não foi possível ler '+f.path,e);new Notice('Não foi possível ler marcações: '+f.name);}
@@ -861,7 +863,8 @@ class PDFSession {
     if(text!==this.lookup.text){
       const {button,output}=this.lookup;
       this.lookup={button,output,text};
-      output.hidden=true;output.textContent='';button.disabled=!text;
+      output.hidden=true;output.parentElement.classList.remove('pdfm-translation-open');
+      output.textContent='';button.disabled=!text;
     }
     const lookup=this.lookup;
     if(automatic&&!lookup.started&&!this.touchSelecting&&this.plugin.settings.translateWords&&text&&text.length<=100&&!/\s/u.test(text)){
@@ -872,7 +875,8 @@ class PDFSession {
     if(!lookup?.text||this.lookup!==lookup||lookup.running)return;
     clearTimeout(this.wordTimer);
     const {text,button,output}=lookup;
-    output.hidden=false;fitPalette(output.parentElement);
+    output.hidden=false;output.parentElement.classList.add('pdfm-translation-open');
+    fitPalette(output.parentElement);
     if(text.length>1200){output.textContent='Selecione um trecho de até 1.200 caracteres para traduzir.';return;}
     output.textContent='Traduzindo…';lookup.running=true;lookup.started=true;button.disabled=true;
     try{
@@ -927,6 +931,7 @@ class PDFSession {
       if(!captured)return;
       this.sectionSelection=captured;
       this.sectionPanel=element(box,'div','pdfm-section-panel');
+      box.classList.add('pdfm-sections-open');
       sections.setAttribute('aria-expanded','true');
       this.drawSectionPanel(automaticId);
     };
@@ -948,6 +953,7 @@ class PDFSession {
     const close=iconButton(header,'check','Concluir');
     close.onclick=()=>{
       panel.remove();this.sectionPanel=null;
+      this.palette?.classList.remove('pdfm-sections-open');
       const toggle=this.palette?.querySelector('.pdfm-sections');
       toggle?.setAttribute('aria-expanded','false');toggle?.focus({preventScroll:true});
     };
@@ -1046,8 +1052,19 @@ class PDFSession {
     return this.plugin.run(async()=>{await this.plugin.record(this.path,selection,color);this.status.textContent='Marcação e nota salvas.';}).catch(()=>{this.pending=selection;this.status.textContent='Falha ao salvar. Tente novamente; dados já gravados são preservados.';});
   }
   schedulePaint(){if(this.frame)return;this.frame=this.doc.defaultView.requestAnimationFrame(()=>{this.frame=null;this.paint();});}
+  setToolbarHost(right){
+    const toolbar=right?.closest('.pdf-toolbar');
+    if(this.hostRight===right&&this.hostToolbar===toolbar)return;
+    this.hostRight?.classList.remove('pdfm-host-right');
+    this.hostToolbar?.classList.remove('pdfm-host-toolbar');
+    this.hostRight=right;
+    this.hostToolbar=toolbar;
+    right?.classList.add('pdfm-host-right');
+    toolbar?.classList.add('pdfm-host-toolbar');
+  }
   paint(force=false){
     const toolbarRight=this.root.querySelector('.pdf-toolbar:not(.pdf-findbar) .pdf-toolbar-right');
+    this.setToolbarHost(toolbarRight);
     if(toolbarRight){
       if(this.bar.parentElement!==toolbarRight)toolbarRight.appendChild(this.bar);
       this.bar.classList.remove('pdfm-mobile-toolbar');
@@ -1110,6 +1127,7 @@ class PDFSession {
     this.resize.disconnect();
     clearTimeout(this.captureTimer);
     if(this.frame)this.doc.defaultView.cancelAnimationFrame(this.frame);
+    this.setToolbarHost(null);
     this.bar.remove();
     for(const layer of this.root.querySelectorAll('.pdfm-layer'))layer.remove();
   }

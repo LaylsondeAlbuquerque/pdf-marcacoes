@@ -1,4 +1,16 @@
 "use strict";
+// Snapshot only our data directory before asynchronous reads or Sync updates.
+function jsonFilesIn(vault,path){
+  const files=[];
+  const visit=folder=>{
+    for(const child of folder?.children||[]){
+      if(child.children)visit(child);
+      else if(child.extension==='json')files.push(child);
+    }
+  };
+  visit(vault.getAbstractFileByPath(path));
+  return files;
+}
 const COLORS = [
   {id:'amarelo', label:'Amarelo', hex:'#f5ce47'},
   {id:'verde', label:'Verde', hex:'#60cd91'},
@@ -139,4 +151,4 @@ function newNote(doc) {
   const title=doc.pdfPath.split('/').pop().replace(/\.pdf$/i,'');
   return `---\ntags:\n  - tipo/marcacoes-pdf\npdf_marcacoes_id: ${doc.id}\n---\n\n# ${escapeMD(title)} — Marcações\n\n## Minhas anotações\n\nEscreva seus comentários aqui. Os trechos abaixo são atualizados pelo leitor.\n\n${renderBlock(doc)}\n`;
 }
-module.exports={COLORS,colorFor,escapeMD,pdfLink,notePath,rotatePoint,rotateRect,sameSelection,compareHighlights,readingText,sectionOutline,parseTags,groupHighlights,assignSection,placeHighlight,renderBlock,updateNote,newNote};
+module.exports={jsonFilesIn,COLORS,colorFor,escapeMD,pdfLink,notePath,rotatePoint,rotateRect,sameSelection,compareHighlights,readingText,sectionOutline,parseTags,groupHighlights,assignSection,placeHighlight,renderBlock,updateNote,newNote};

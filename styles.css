@@ -1,6 +1,8 @@
 .pdfm-toolbar{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;padding:0 4px;border:0;background:transparent;min-width:0;position:relative;font-size:var(--font-ui-small);white-space:nowrap}.pdfm-toolbar[hidden]{display:none}
 .pdfm-mobile-toolbar{position:sticky;top:0;z-index:10;box-sizing:border-box;width:100%;min-height:38px;padding:6px 8px;overflow-x:auto;border-bottom:1px solid var(--background-modifier-border);background:var(--background-primary)}
-.pdf-toolbar:has(.pdfm-toolbar){flex-wrap:nowrap;overflow-x:auto}.pdf-toolbar:has(.pdfm-toolbar)>.pdf-toolbar-left{flex-shrink:0}.pdf-toolbar-right:has(>.pdfm-toolbar){display:flex;align-items:center;flex:0 0 auto;margin-left:auto}
+.pdf-toolbar.pdfm-host-toolbar { flex-wrap: nowrap; overflow-x: auto; }
+.pdf-toolbar.pdfm-host-toolbar > .pdf-toolbar-left { flex-shrink: 0; }
+.pdf-toolbar-right.pdfm-host-right { display: flex; align-items: center; flex: 0 0 auto; margin-left: auto; }
 .pdfm-title {
   display: inline-block;
   width: 8px;
@@ -11,7 +13,7 @@
 }
 .pdfm-status {
   position: absolute; width: 1px; height: 1px; overflow: hidden;
-  clip-path: inset(50%); white-space: nowrap;
+  opacity: 0; pointer-events: none; white-space: nowrap;
 }
 .pdfm-palette {
   position: fixed;
@@ -38,7 +40,6 @@
   max-width: 100%;
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  scrollbar-width: thin;
 }
 button.pdfm-icon, button.pdfm-swatch {
   display: inline-grid;
@@ -91,7 +92,7 @@ button.pdfm-danger:enabled:hover { color: var(--text-error, #ce4141); }
   border-start-start-radius: 0;
   border-end-start-radius: 0;
 }
-.pdfm-palette:has(.pdfm-section-panel), .pdfm-palette:has(.pdfm-translation:not([hidden])) {
+.pdfm-palette.pdfm-sections-open, .pdfm-palette.pdfm-translation-open {
   width: min(320px, calc(100vw - 12px));
 }
 .pdfm-translation {
@@ -187,7 +188,7 @@ button.pdfm-danger:enabled:hover { color: var(--text-error, #ce4141); }
   }
 }
 .pdfm-toolbar.pdfm-selecting > .pdfm-palette { min-width: 0; max-width: 100%; }
-.pdfm-palette:has(.pdfm-section-panel) {
+.pdfm-palette.pdfm-sections-open {
   max-height: min(75dvh, 32rem);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -220,7 +221,6 @@ button.pdfm-danger:enabled:hover { color: var(--text-error, #ce4141); }
   margin-top: 8px;
 }
 .pdfm-section-form input { flex: 1 1 9em; min-width: 0; }
-.pdfm-toolbar:has(.pdfm-section-panel) { align-items: flex-start; }
 .pdfm-details-form { display: grid; gap: 14px; }
 .pdfm-details-form label { display: grid; gap: 6px; }
 .pdfm-details-form button { justify-self: end; }

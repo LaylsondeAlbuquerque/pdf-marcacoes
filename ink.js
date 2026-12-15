@@ -1,5 +1,5 @@
 "use strict";
-const {rotatePoint}=require('./core');
+const {rotatePoint,jsonFilesIn}=require('./core');
 const INK_FOLDER='Sistema/Marcações de PDF/Escrita';
 const GRID=10000;
 const id=()=>crypto.randomUUID().replace(/-/g,'');
@@ -41,7 +41,7 @@ class InkStore {
   }
   isPage(file){return file.path.startsWith(INK_FOLDER+'/') && file.extension==='json';}
   async load(){
-    for(const file of this.vault.getFiles().filter(file=>this.isPage(file))){
+    for(const file of jsonFilesIn(this.vault,INK_FOLDER)){
       try{await this.read(file);}
       catch(error){this.plugin.fire(()=>{throw Error('Falha ao ler '+file.path+': '+error.message);});}
     }

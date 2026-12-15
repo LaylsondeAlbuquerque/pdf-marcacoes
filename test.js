@@ -151,7 +151,13 @@ function setup(requestUrl){
  vm.runInNewContext(fs.readFileSync(__dirname+'/main.js','utf8'),ctx);
  const p=new ctx.module.exports();p.docs=new Map();p.sessions=new Map();p.writing=new Set();p.chain=Promise.resolve();
  const create=async(path,text)=>{if(files.has(path))throw Error('exists');const f=new TFile(path);files.set(path,f);texts.set(path,text);return f;};
- p.app={vault:{getFiles:()=>[...files.values()],getAbstractFileByPath:path=>files.get(path),create,createFolder:async path=>files.set(path,{path}),read:async f=>texts.get(f.path),process:async(f,fn)=>{texts.set(f.path,fn(texts.get(f.path)));}},fileManager:{renameFile:async(f,path)=>{files.delete(f.path);const text=texts.get(f.path);texts.delete(f.path);f.path=path;files.set(path,f);texts.set(path,text);}}};
+ const getAbstractFileByPath=path=>{
+   const file=files.get(path);
+   if(file instanceof TFile)return file;
+   const children=[...files.values()].filter(f=>f.path.slice(0,f.path.lastIndexOf('/'))===path);
+   return file||children.length?{path,children}:null;
+ };
+ p.app={vault:{getAbstractFileByPath,create,createFolder:async path=>files.set(path,{path}),read:async f=>texts.get(f.path),process:async(f,fn)=>{texts.set(f.path,fn(texts.get(f.path)));}},fileManager:{renameFile:async(f,path)=>{files.delete(f.path);const text=texts.get(f.path);texts.delete(f.path);f.path=path;files.set(path,f);texts.set(path,text);}}};
  p.app.vault.trash=async(f,system)=>{assert.equal(system,false);files.delete(f.path);texts.delete(f.path);};
  p.app.workspace={getLeavesOfType:()=>[]};return {p,files,texts,create};
 }
@@ -263,9 +269,16 @@ test('trechos da mesma linha seguem da esquerda para a direita',()=>{
  a.parts[0].rects=[{x:.7,y:.10001,w:.1,h:.02}];b.parts[0].rects=[{x:.1,y:.101,w:.1,h:.02}];
  assert.ok(core.compareHighlights(a,b)>0);
 });
-test('inicialização aguarda a lista de arquivos do cofre ficar pronta',async()=>{
+test('carregamento limitado à pasta solicitada, incluindo subpastas e ignorando outros tipos',()=>{
+ const json={extension:'json'},nested={extension:'json'};
+ const vault={getAbstractFileByPath:path=>path==='Dados'?{children:[json,{extension:'md'},{children:[nested]}]}:null};
+ assert.deepEqual(core.jsonFilesIn(vault,'Dados'),[json,nested]);
+ assert.deepEqual(core.jsonFilesIn(vault,'Escrita'),[]);
+});
+
+test('inicialização aguarda as pastas do cofre e respeita a preferência de tradução',async()=>{
  const {p,create}=setup();const stored=await create('Sistema/Marcações de PDF/Dados/abc.json',JSON.stringify(doc));
- const getFiles=p.app.vault.getFiles;p.app.vault.getFiles=()=>[];
+ const lookup=p.app.vault.getAbstractFileByPath;p.app.vault.getAbstractFileByPath=()=>null;
  let ready;global.window={setInterval:()=>0};
  p.loadData=async()=>({});p.addSettingTab=()=>{};p.addCommand=()=>{};p.registerEvent=()=>{};p.registerInterval=()=>{};
  p.app.workspace.on=()=>({});p.app.workspace.onLayoutReady=cb=>ready=cb;p.app.vault.on=()=>({});
@@ -275,8 +288,12 @@ test('inicialização aguarda a lista de arquivos do cofre ficar pronta',async()
  const ctx={module:{exports:{}},require:id=>id==='obsidian'?api:id==='./pdf-tags'?pdfTags:id==='./ink'?ink:core,window:{setInterval:()=>0},console};vm.runInNewContext(source,ctx);
  const cold=new ctx.module.exports();Object.assign(cold,{app:p.app,loadData:p.loadData,addSettingTab:p.addSettingTab,addCommand:p.addCommand,registerEvent:p.registerEvent,registerInterval:p.registerInterval});
  await cold.onload();assert.equal(cold.docs.size,0);assert.equal(cold.recordsReady,false);
- p.app.vault.getFiles=getFiles;ready();await cold.chain;
+ assert.equal(cold.settings.translateWords,true);
+ p.app.vault.getAbstractFileByPath=lookup;ready();await cold.chain;
  assert.equal(cold.docs.size,1);assert.equal(cold.recordsReady,true);
+ const optedOut=new ctx.module.exports();
+ Object.assign(optedOut,{app:p.app,loadData:async()=>({translateWords:false}),addSettingTab:p.addSettingTab,addCommand:p.addCommand,registerEvent:p.registerEvent,registerInterval:p.registerInterval});
+ await optedOut.onload();assert.equal(optedOut.settings.translateWords,false);
 });
 test('tags do PDF preservam páginas e palavras-chave anteriores',async()=>{
  for(const useObjectStreams of [true,false]){

@@ -1,8 +1,23 @@
 # PDF Marcacoes
 
+[Português](#instalação) · [English](#installation) · [Contribuir / Contributing](CONTRIBUTING.md)
+
 Marque trechos em cinco cores no leitor de PDF do Obsidian e reúna as citações em uma nota Markdown ao lado de cada livro. A nota acompanha a ordem das páginas ou a ordem que você escolher e inclui um link para a página de cada trecho.
 
-## Novidades da versão 3.0.0
+**A tradução automática vem ligada.** Ao selecionar uma palavra, o leitor pode enviá-la ao Google para tradução. Veja [Tradução e privacidade](#tradução-e-privacidade) para ajustar essa preferência.
+
+## Instalação
+
+Em **Configurações → Plugins da comunidade**, procure [PDF Marcacoes](https://community.obsidian.md/plugins/pdf-marcacoes), instale e ative o plugin. Para instalar pelos arquivos de uma versão específica, siga a [instalação manual](#instalação-manual).
+
+## Novidades da versão 3.0.1
+
+- Ao iniciar, o leitor procura marcações e escrita à mão diretamente nas pastas de dados do plugin, reduzindo o trabalho em cofres grandes.
+- A barra de ferramentas e a seleção de texto usam estilos compatíveis com mais versões do leitor. O painel volta ao tamanho normal ao fechar as seções ou mudar a seleção.
+- A tradução automática de palavras continua ligada por padrão e respeita a preferência salva.
+- O [guia de contribuição](CONTRIBUTING.md) explica como conferir a procedência dos arquivos distribuídos pelo GitHub.
+
+## Recursos da versão 3.0.0
 
 - Escreva sobre as páginas com mouse, caneta ou toque. O modo leve e a prévia para telas E Ink ajudam na escrita em dispositivos móveis.
 - Adicione várias tags a uma citação ou ao PDF inteiro. O leitor sugere tags já usadas no cofre.
@@ -64,19 +79,25 @@ O fichamento usa `#` para seções e `##` para subseções, na ordem escolhida. 
 
 O plugin desenha as cores sobre as páginas do leitor. As posições e os trechos ficam em arquivos JSON na pasta `Sistema/Marcações de PDF/Dados` dentro do cofre. Para ler as marcações em outro aparelho, sincronize o PDF, a nota, essa pasta de dados e os arquivos do plugin. Ao mover ou renomear o PDF, faça isso pelo Obsidian para que o plugin possa atualizar os caminhos.
 
+Para incluir a escrita à mão e as tags de PDFs protegidos, sincronize toda a pasta `Sistema/Marcações de PDF`, incluindo os arquivos JSON.
+
 ## Tradução e privacidade
 
 **A tradução automática de palavras vem ligada na primeira instalação.** Ao selecionar uma palavra no PDF, mesmo que você pretenda apenas marcá-la, o plugin pode enviá-la a `translate.googleapis.com` para exibir a tradução em português. Ao tocar em **Traduzir**, o plugin consulta o Google com o texto da seleção, que pode ser uma palavra ou uma frase. As traduções recentes ficam em memória durante a sessão.
 
 Para consultar o Google somente quando você tocar em **Traduzir**, desative **Traduzir palavras ao selecionar** nas configurações do **PDF Marcacoes** antes de começar a leitura. Marcar trechos, copiá-los e consultar as notas funciona offline.
 
+O Google recebe o texto consultado. O PDF permanece no cofre durante a tradução. Para sugerir tags, o plugin consulta os metadados das notas Markdown e as tags das marcações localmente. **Copiar** grava o trecho selecionado na área de transferência. O plugin não lê o que você já havia copiado.
+
 **No Android**, o Google pode limitar a consulta dentro do leitor já na primeira palavra. Se aparecer **Consulta no leitor em pausa**, toque em **Abrir no Google Tradutor** para consultar imediatamente o texto selecionado em `translate.google.com`. O tempo indicado na mensagem é a pausa do plugin antes de permitir outra tentativa no leitor. As marcações e a nota do PDF continuam disponíveis durante a pausa.
 
 ## Instalação manual
 
-Na seção **Releases** do repositório, baixe os três anexos da mesma versão, `main.js`, `manifest.json` e `styles.css`. Coloque-os na pasta `.obsidian/plugins/pdf-marcacoes/` do cofre e habilite **PDF Marcacoes** em **Plugins da comunidade**.
+Em [Releases](https://github.com/LaylsondeAlbuquerque/pdf-marcacoes/releases), baixe os três anexos da mesma versão, `main.js`, `manifest.json` e `styles.css`. Coloque-os na pasta `.obsidian/plugins/pdf-marcacoes/` do cofre e habilite **PDF Marcacoes** em **Plugins da comunidade**. Ao atualizar, preserve o arquivo de preferências `data.json`.
 
 ## Desenvolvimento
+
+Veja o [guia de contribuição](CONTRIBUTING.md) para relatar problemas, testar mudanças e conferir a procedência dos arquivos de distribuição.
 
 As mudanças em desenvolvimento mantêm o número da versão atual. Atualize o manifesto e crie uma tag apenas quando a próxima versão estiver finalizada para publicação.
 
@@ -87,3 +108,39 @@ Execute `node --test test.js` para testar e `node build.js` para gerar os três 
 Copyright © 2026 Laylson. Distribuído sob a GNU General Public License, versão 3 (GPL-3.0-only). Consulte o arquivo [LICENSE](LICENSE).
 
 A distribuição inclui [@cantoo/pdf-lib 2.11.1](https://github.com/cantoo-scribe/pdf-lib), sob a [licença MIT](vendor/pdf-lib.LICENSE.md), para atualizar os metadados dos PDFs localmente.
+
+---
+
+## Installation
+
+PDF Marcacoes adds five highlight colors, handwriting and linked Markdown notes to Obsidian’s PDF reader. The interface is in Portuguese. **Automatic word translation is on by default.** Selecting a word can send it to Google. See [Translation and privacy](#translation-and-privacy) before reading sensitive material.
+
+1. In **Settings → Community plugins**, browse for [PDF Marcacoes](https://community.obsidian.md/plugins/pdf-marcacoes).
+2. Select **Install**, then **Enable**. Open a PDF in the vault.
+
+For manual installation, download `main.js`, `manifest.json` and `styles.css` from the same [release](https://github.com/LaylsondeAlbuquerque/pdf-marcacoes/releases). Put them in `.obsidian/plugins/pdf-marcacoes/` in your vault and enable the plugin. Keep your existing `data.json` when updating.
+
+## Usage
+
+1. **Highlight** a selection by choosing a color. On mobile, long-press a word and adjust the handles first. On desktop, **Automático** applies the current highlight color on selection. Scanned pages need a text layer for text selection.
+2. **Open your notes** with **Abrir nota**. The first highlight creates a file named `Book — Marcações.md` beside the PDF. Add personal comments under **Minhas anotações**, outside the generated **Trechos marcados** block. Page links use the PDF page number.
+3. **Edit a highlight** by right-clicking it on desktop or tapping it on mobile. Change its color, choose **Editar tags**, move it to another section or delete it.
+4. **Organize quotes** with **Seção**. Create sections and subsections, then drag the six-dot handle in **Marcações salvas** to reorder quotes or move them between groups. Use ↑ or ↓ with the handle focused, or Esc to cancel a drag. **Restaurar ordem das páginas** restores page order.
+5. **Tag a whole PDF** using **Tags do PDF**. This works on scans without creating a note. File tags and highlight tags can update PDF keywords locally. For protected or signed files, file tags are stored in the vault catalog.
+6. **Write or draw** with **Escrever à mão** using a mouse or pen. Enable **Escrever com o dedo** for touch drawing. Use **Cor e espessura** to adjust the pen, light mode and E Ink preview. **Concluir escrita** returns to text selection.
+
+### Storage and sync
+
+Highlights and ink appear as overlays in the reader. Sync the PDF, its Markdown note, the plugin and the entire `Sistema/Marcações de PDF` folder, including JSON files. The folder contains highlights in `Dados`, handwriting in `Escrita` and the tag catalog in `Tags dos PDFs.json`. Move or rename PDFs through Obsidian to keep paths up to date.
+
+### Translation and privacy
+
+Automatic lookup sends a selected word to `translate.googleapis.com` for translation into Portuguese, even when you only intend to highlight it. Disable **Traduzir palavras ao selecionar** in plugin settings for manual lookup only. **Traduzir** sends the selected text, up to 1,200 characters. The PDF itself stays local during translation. Recent translations are cached in memory.
+
+On Android, Google may limit requests even on the first lookup. During a pause, **Abrir no Google Tradutor** opens the selected text at `translate.google.com`. Highlighting, copying and note access work offline.
+
+Tag suggestions use local Markdown metadata and highlight tags. **Copiar** writes the selection to the clipboard. The plugin does not read the clipboard.
+
+### Development and license
+
+See [Contributing](CONTRIBUTING.md#contributing) for tests and release verification. The plugin is licensed under [GPL-3.0-only](LICENSE) and includes [@cantoo/pdf-lib 2.11.1](https://github.com/cantoo-scribe/pdf-lib) under the [MIT license](vendor/pdf-lib.LICENSE.md).
